@@ -1,0 +1,550 @@
+import * as THREE from 'three';
+import { Stadium } from './stadium.js';
+import { CameraRig } from './cameraRig.js';
+import { UI } from './ui.js';
+import { Audio } from './audio.js';
+import { Input } from './input.js';
+import { Game } from './gameplay.js';
+import { Match } from './match.js';
+import { TEAMS } from './teams.js';
+import { Platform } from './platform.js';
+import { Save, LEVELS, starRules, starsFor, REVIVE_COST } from './progress.js';
+import { Tutorial } from './tutorial.js';
+import { isTouch } from './utils.js';
+
+const DEV = import.meta.env.DEV;
+const params = new URLSearchParams(DEV ? location.search : '');
+
+// keep arrow keys / space from scrolling the page that hosts the game iframe
+window.addEventListener('keydown', (e) => {
+  if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) && !(e.target instanceof HTMLInputElement)) e.preventDefault();
+}, { passive: false });
+
+const nextFrame = () => new Promise((r) => setTimeout(r, 16));
+
+async function boot() {
+  const ui = new UI();
+  ui.setLoading(0.1);
+  Platform.loadingStart();
+  if (!params.has('nosdk')) await Platform.init();
+  Save.load();
+  ui.setLoading(0.35);
+  await nextFrame();
+
+  const device = Platform.deviceType;
+  const lowSpec = device ? device !== 'desktop' : (isTouch || Math.min(window.innerWidth, window.innerHeight) < 600);
+
+  const canvas = document.getElementById('c');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: !lowSpec, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, lowSpec ? 1.5 : 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 2000);
+  ui.setLoading(0.5);
+  await nextFrame();
+  const stadium = new Stadium(scene, { lowSpec });
+  ui.setLoading(0.85);
+  await nextFrame();
+  const rig = new CameraRig(camera);
+  const audio = new Audio();
+  audio.enabled = Save.data.sound !== false;
+  const input = new Input(canvas);
+  const game = new Game({ scene, camera, rig, ui, audio, stadium, input });
+  const tutorial = new Tutorial(ui);
+  game.onEvent = (name, data) => tutorial.onEvent(name, data);
+
+  const applyMute = () => audio.setForceMuted(Platform.muted || Platform.adPlaying);
+  Platform.onChange(applyMute);
+  applyMute();
+
+  function resize() {
+    const w = window.innerWidth, h = window.innerHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    if (rig.mode === 'bowl') rig.setBowlView();
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ------------------------------------------------------------------ state
+  let match = null;
+  let mode = null;          // 'challenge' | 'quick'
+  let level = null;
+  let lastSel = null;
+  let reviveUsed = false;
+  let reviveOffered = false;
+  let lastAttemptOffered = false;
+
+  const kitTeam = (team) => {
+    const k = Save.kit();
+    return k.primary ? { ...team, primary: k.primary, trousers: k.trousers } : team;
+  };
+  const applyBat = () => {
+    const b = Save.bat();
+    game.userBat = { power: b.power, color: b.color, grip: b.grip };
+  };
+
+  async function withMidgame(fn) {
+    if (!Platform.enabled) { fn(); return; }
+    ui.adBlock(true);
+    await Platform.requestAd('midgame');
+    ui.adBlock(false);
+    fn();
+  }
+
+  function enterGame() {
+    ui.hideScreens();
+    Platform.gameplayStart();
+  }
+
+  // ------------------------------------------------------------------ challenge
+  function startLevel(l) {
+    // don't offer a revive on two attempts in a row of the same level
+    lastAttemptOffered = reviveOffered && level && level.id === l.id;
+    mode = 'challenge';
+    level = l;
+    reviveUsed = false;
+    reviveOffered = false;
+    const mine = Save.data.team;
+    let oi = (mine + l.id) % TEAMS.length;
+    if (oi === mine) oi = (oi + 1) % TEAMS.length;
+    match = new Match({ overs: 1, teams: [kitTeam(TEAMS[mine]), TEAMS[oi]], userTeam: 0, battingFirst: 0, difficulty: l.diff, challenge: l });
+    applyBat();
+    game.autoplay = false;
+    enterGame();
+    ui.setLevelBadge(l);
+    tutorial.start(l.tut);
+    game.startMatch(match);
+    Platform.setContext({ level: l.id });
+    const goal = l.type === 'chase' ? `NEED ${l.target} OFF ${l.balls}` : `DEFEND ${l.target - 1}`;
+    const sub = l.type === 'chase'
+      ? `${l.wickets} wicket${l.wickets > 1 ? 's' : ''} in hand · ${TEAMS[oi].name} bowling`
+      : `${TEAMS[oi].name} need ${l.target} off ${l.balls} · take ${l.wickets} wicket${l.wickets > 1 ? 's' : ''}`;
+    ui.toast(goal, 'info', 2200, sub);
+  }
+
+  function challengeOutcome() {
+    const inn = match.inn;
+    const target = match.target;
+    const won = level.type === 'chase' ? inn.runs >= target : inn.runs < target;
+    return { won, runs: inn.runs, wkts: inn.wkts, ballsLeft: match.ballsLeft(), target };
+  }
+
+  function challengeEnded() {
+    const r = challengeOutcome();
+    if (!r.won && level.type === 'chase' && !reviveUsed && !lastAttemptOffered) {
+      const need = r.target - r.runs;
+      const close = need <= Math.max(6, Math.ceil(level.target * 0.35));
+      if (close) { offerRevive(r, need); return; }
+    }
+    finishChallenge(r);
+  }
+
+  function offerRevive(r, need) {
+    reviveOffered = true;
+    const kind = match.inn.wkts >= match.maxWkts ? 'wicket' : 'balls';
+    const adOk = Platform.rewardedAvailable;
+    const adNote = Platform.enabled && Platform.adblock ? 'Video revive is unavailable while an adblocker is on.' : '';
+    const doRevive = () => {
+      reviveUsed = true;
+      match.revive(kind);
+      enterGame();
+      ui.toast('REVIVED!', 'four', 1500, kind === 'wicket' ? '+1 wicket' : '+3 balls');
+      game.resumeAfterRevive();
+    };
+    ui.showRevive(
+      { kind, need, adOk, adNote, canCoins: Save.data.coins >= REVIVE_COST, cost: REVIVE_COST },
+      {
+        onAd: async () => {
+          ui.adBlock(true);
+          const res = await Platform.requestAd('rewarded');
+          ui.adBlock(false);
+          if (res.ok) doRevive();
+          else {
+            ui.setReviveNote('No video is available right now — please try again later.');
+            if (!Platform.rewardedAvailable) document.getElementById('revive-ad').classList.add('hidden');
+          }
+        },
+        onCoins: () => {
+          if (Save.data.coins < REVIVE_COST) return;
+          Save.addCoins(-REVIVE_COST);
+          Save.write();
+          ui.refreshCoins();
+          doRevive();
+        },
+        onNo: () => finishChallenge(r),
+      },
+    );
+  }
+
+  function finishChallenge(r) {
+    tutorial.stop();
+    const stars = starsFor(level, r);
+    const prev = Save.stars(level.id);
+    let coins = level.type === 'chase'
+      ? r.runs + stars * 20
+      : r.wkts * 15 + Math.max(0, r.target - 1 - r.runs) + stars * 20;
+    if (stars > 0 && prev === 0) coins += 50;
+    Save.data.stars[level.id] = Math.max(prev, stars);
+    Save.data.played = (Save.data.played || 0) + 1;
+    Save.addCoins(coins);
+    Save.write();
+    Save.reportProgress();
+    if (r.won) {
+      game.fireworks.show(null, 8);
+      audio.cheer(1, 4);
+      stadium.celebrate(1, 5);
+      if (level.id % 10 === 0 && prev === 0) Platform.happytime();
+    }
+    const short = r.target - r.runs;
+    const text = level.type === 'chase'
+      ? (r.won ? `Chased ${r.target} with ${r.ballsLeft} ball${r.ballsLeft === 1 ? '' : 's'} to spare` : `Fell ${short} run${short === 1 ? '' : 's'} short`)
+      : (r.won ? `Restricted them to ${r.runs}/${r.wkts}` : `They chased it down (${r.runs}/${r.wkts})`);
+    const offeredThisAttempt = reviveOffered;
+    ui.showChallengeResult(
+      { level, won: r.won, stars, prevBest: prev, text, coins, hasNext: level.id < LEVELS.length, rules: starRules(level) },
+      {
+        onNext: () => withMidgame(() => startLevel(LEVELS[level.id])),
+        // a rewarded "keep playing" was already offered on this attempt: no midgame on top of it
+        onRetry: () => (offeredThisAttempt ? startLevel(level) : withMidgame(() => startLevel(level))),
+        onMenu: toMenu,
+      },
+    );
+  }
+
+  // ------------------------------------------------------------------ quick match
+  function startQuick(sel, userBats, autoplay = false) {
+    mode = 'quick';
+    level = null;
+    const teams = [kitTeam(TEAMS[sel.team]), TEAMS[sel.opp]];
+    match = new Match({ overs: sel.overs, teams, userTeam: 0, battingFirst: userBats ? 0 : 1, difficulty: sel.diff });
+    applyBat();
+    game.autoplay = autoplay;
+    enterGame();
+    ui.setLevelBadge(null);
+    tutorial.stop();
+    Platform.clearContext();
+    game.startMatch(match);
+  }
+
+  function quickToss(sel) {
+    lastSel = sel;
+    Save.data.team = sel.team;
+    Save.write();
+    ui.runToss(TEAMS[sel.team], TEAMS[sel.opp], (userBats) => startQuick(sel, userBats));
+  }
+
+  game.onInningsOver = () => {
+    ui.setControls(null);
+    if (game.autoplay) { match.startInnings(); game.beginInnings(); return; }
+    Platform.gameplayStop();
+    ui.showBreak(match, () => withMidgame(() => {
+      enterGame();
+      match.startInnings();
+      game.beginInnings();
+    }));
+  };
+
+  game.onMatchOver = () => {
+    ui.setControls(null);
+    Platform.gameplayStop();
+    if (mode === 'challenge') {
+      if (game.autoplay) { finishChallenge(challengeOutcome()); return; }
+      challengeEnded();
+      return;
+    }
+    const res = match.result();
+    const userInn = match.innings.find((i) => i.batting === match.userTeam);
+    const won = res.winner === match.userTeam;
+    const coins = Math.round(userInn.runs / 2) + (won ? 100 : 25);
+    match.coinsEarned = coins;
+    Save.addCoins(coins);
+    Save.write();
+    if (won) { audio.cheer(1, 5); stadium.celebrate(1, 6); game.fireworks.show(null, 10); if (match.overs >= 5) Platform.happytime(); }
+    ui.showResult(match, () => withMidgame(() => quickToss(lastSel)), toMenu);
+  };
+
+  function toMenu() {
+    game.quit();
+    match = null;
+    mode = null;
+    tutorial.stop();
+    ui.showHud(false);
+    ui.setControls(null);
+    ui.setLevelBadge(null);
+    ui.showReplay(false);
+    rig.setOrbit();
+    Platform.gameplayStop();
+    Platform.clearContext();
+    ui.showMenu();
+  }
+
+  // ------------------------------------------------------------------ menus
+  ui.buildQuick(quickToss);
+  document.getElementById('play-btn').onclick = () => { audio.init(); startLevel(Save.nextLevel()); };
+  document.getElementById('levels-btn').onclick = () => { audio.init(); ui.showLevels((l) => startLevel(l)); };
+  document.getElementById('quick-btn').onclick = () => { audio.init(); ui.show('quick'); };
+  document.getElementById('howto-btn').onclick = () => ui.show('howto', true);
+  document.getElementById('locker-btn').onclick = () => {
+    audio.init();
+    ui.showLocker((kind, action, item) => {
+      const d = Save.data;
+      const owned = kind === 'bat' ? 'bats' : 'kits';
+      if (action === 'buy') {
+        if (d.coins < item.cost || d[owned].includes(item.id)) return;
+        Save.addCoins(-item.cost);
+        d[owned].push(item.id);
+        audio.cheer(0.4, 1.5);
+      }
+      d[kind] = item.id;
+      audio.click();
+      Save.write();
+    });
+  };
+
+  // ------------------------------------------------------------------ pause & replay skip
+  function pause(fromVisibility = false) {
+    if (!match || game.paused || game.state === 'over') return;
+    game.paused = true;
+    if (!fromVisibility) Platform.gameplayStop();
+    ui.showPause(match, {
+      soundOn: audio.enabled,
+      onResume: () => { game.paused = false; ui.hide('pause'); Platform.gameplayStart(); },
+      onQuit: () => { game.paused = false; ui.hide('pause'); toMenu(); },
+      onSound: () => { audio.setEnabled(!audio.enabled); Save.data.sound = audio.enabled; Save.write(); return audio.enabled; },
+    });
+  }
+  document.getElementById('pause-btn').addEventListener('click', () => pause());
+  input.on('pause', () => {
+    if (game.paused) { game.paused = false; ui.hide('pause'); Platform.gameplayStart(); } else pause();
+  });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) pause(true); });
+  document.getElementById('skip-replay').addEventListener('click', () => game.endReplay());
+  canvas.addEventListener('pointerdown', () => { if (game.state === 'replay') game.endReplay(); });
+  window.addEventListener('keydown', (e) => {
+    if (game.state === 'replay' && !e.repeat && e.key !== 'Escape' && e.key.toLowerCase() !== 'p') game.endReplay();
+  });
+
+  // ------------------------------------------------------------------ ready
+  ui.setLoading(1);
+  Platform.loadingStop();
+  ui.hide('loading');
+  ui.showMenu();
+  Save.reportProgress();
+
+  // dev shortcuts (stripped from production): ?auto=1 ?bat=1 ?bowl=1 ?level=N &warp=S &stats &cam=...
+  if (DEV) {
+    window.__game = game;
+    if (params.has('cam')) {
+      const v = params.get('cam').split(',').map(Number);
+      rig.debug = { pos: new THREE.Vector3(v[0], v[1], v[2]), look: new THREE.Vector3(v[3], v[4], v[5]), fov: v[6] || 30 };
+    }
+    if (params.has('noreplay')) game.replaysOn = false;
+    if (params.has('force')) { game.forceShot = params.get('force'); game.forceAngle = +(params.get('angle') || 0); }
+    if (params.has('cover')) {
+      document.body.classList.add('cover-mode');
+      const t = document.createElement('div');
+      t.id = 'cover-title';
+      t.innerHTML = '<h1 class="logo">WILLOW<span>STRIKE</span><em>3D</em></h1>';
+      document.body.appendChild(t);
+    }
+    if (params.has('debug')) {
+      const box = document.createElement('pre');
+      box.style.cssText = 'position:fixed;left:8px;bottom:8px;max-width:70vw;color:#fff;background:rgba(150,0,0,.85);padding:8px;font-size:12px;z-index:99;white-space:pre-wrap;display:none';
+      document.body.appendChild(box);
+      const show = (m) => { box.style.display = 'block'; box.textContent += m + '\n'; };
+      window.addEventListener('error', (e) => show('ERR ' + e.message + ' @' + (e.filename || '').split('/').pop() + ':' + e.lineno));
+      window.addEventListener('unhandledrejection', (e) => show('REJ ' + e.reason));
+    }
+    if (params.has('coins')) { Save.data.coins = +params.get('coins'); }
+    if (params.has('stars')) { const n = +params.get('stars'); for (let i = 1; i <= n; i++) Save.data.stars[i] = 1 + (i % 3); }
+    const scr = params.get('screen');
+    if (scr === 'levels') ui.showLevels(() => {});
+    if (scr === 'locker') document.getElementById('locker-btn').onclick();
+    if (scr === 'menu') ui.showMenu();
+    if (scr === 'revive') ui.showRevive({ kind: 'wicket', need: 4, adOk: true, adNote: '', canCoins: true, cost: REVIVE_COST }, {});
+    if (scr === 'cresult') ui.showChallengeResult({ level: LEVELS[5], won: true, stars: 2, prevBest: 0, text: 'Chased 20 with 3 balls to spare', coins: 98, hasNext: true, rules: starRules(LEVELS[5]) }, {});
+    let started = false;
+    if (params.has('level')) {
+      startLevel(LEVELS[+params.get('level') - 1]);
+      if (params.has('auto')) { game.autoplay = true; game.beginInnings(); }
+      started = true;
+    } else if (params.has('auto') || params.has('bat') || params.has('bowl')) {
+      const sel = { team: 0, opp: 1, overs: +(params.get('overs') || 2), diff: params.get('diff') || 'medium' };
+      lastSel = sel;
+      startQuick(sel, !params.has('bowl'), params.has('auto'));
+      started = true;
+    }
+    if (started) {
+      if (params.has('stats')) game.stats = [];
+      if (params.has('trace')) game.trace = [];
+      const warp = +(params.get('warp') || 0);
+      const until = params.get('until');
+      let after = -1;
+      // &botbowl: a bot drives the user's bowling controls (random delivery, aim and pace tap)
+      const botbowl = params.has('botbowl');
+      let tapAt = 0;
+      for (let i = 0; i < warp * 60; i++) {
+        if (botbowl && game.state === 'pick') {
+          const ok = game.bowlerOpts.filter((o) => o.ok);
+          game.chooseBowler(ok[Math.floor(Math.random() * ok.length)].i);
+        }
+        if (botbowl && game.state === 'aim') {
+          game.selectVariation(Math.floor(Math.random() * 3));
+          game.aim.x = -0.2 + Math.random() * 0.8; game.aim.z = 1 + Math.random() * 7;
+          game.onAction('bowl');
+          tapAt = 0.3 + Math.random() * 1.5;
+        } else if (botbowl && game.state === 'runup' && game.timer > tapAt && game.meter && !game.meter.locked) game.onAction('bowl');
+        game.update(1 / 60); stadium.update(1 / 60); rig.update(1 / 60); game.fireworks.update(1 / 60);
+        if (until && after < 0 && (until === 'whip' ? !!game.pendingRunout : until === 'wkt' ? !!(game.state === 'dead' && game.pendingOutcome && game.pendingOutcome.wicket) : game.state === until)) after = +(params.get('after') || 0) * 60;
+        if (after >= 0 && after-- === 0) break;
+      }
+      // &runup=T[&var=i&lock=T2]: start a user run-up and stop T seconds in (optionally locking pace at T2)
+      // &pick: stay on the bowler picker; otherwise accept the suggested bowler
+      // &bowler=leg|off picks that spinner, &sstyle=N forces his run-up style
+      if (params.has('sstyle')) game.forceSpinStyle = +params.get('sstyle');
+      if (game.state === 'pick' && params.has('bowler')) {
+        const o = game.bowlerOpts.find((x) => x.ok && x.bowl.type === 'spin' && x.bowl.dir === params.get('bowler'));
+        if (o) game.chooseBowler(o.i);
+      }
+      if (game.state === 'pick' && !params.has('pick')) game.onAction('bowl');
+      if (params.get('side') === 'around' && game.state === 'aim') game.toggleSide();
+      if (params.has('spin') && game.state === 'aim') {
+        // preview the spinner's controls (UI only: the bowler model stays the same)
+        const sp = match.bowlingTeam.players.find((p) => p.bowl && p.bowl.type === 'spin' && (p.bowl.dir === params.get('spin')));
+        if (sp) { game.bowlerP = sp; game.bowlType = 'spin'; game.setupUserBowling(); }
+      }
+      if (params.has('runup') && game.state === 'aim') {
+        game.selectVariation(+(params.get('var') || 0));
+        game.onAction('bowl');
+        const T = +params.get('runup'), L = params.has('lock') ? +params.get('lock') : -1;
+        for (let i = 0; i < T * 60; i++) {
+          if (L >= 0 && game.timer >= L && !game.meter.locked) game.onAction('bowl');
+          game.update(1 / 60); stadium.update(1 / 60); rig.update(1 / 60);
+        }
+      } else if (params.has('var')) game.selectVariation(+params.get('var'));
+      if (game.trace) {
+        const pre = document.createElement('pre');
+        pre.textContent = 'TRACE' + JSON.stringify(game.trace) + 'ENDTRACE';
+        document.body.appendChild(pre);
+      }
+      if (params.has('camdbg')) {
+        const pre = document.createElement('pre');
+        const f = (v) => v.toArray().map((n) => +n.toFixed(1)).join(',');
+        pre.textContent = `CAMDBG state=${game.state} ball=${f(game.ballPos)} v=${[game.ball.vx, game.ball.vy, game.ball.vz].map((n) => +n.toFixed(1))} cam=${f(rig.pos)} tpos=${f(rig.targetPos)} look=${f(rig.look)} tlook=${f(rig.targetLook)} fov=${rig.fov.toFixed(1)} mode=${rig.mode} pip=${game.pipVisible} ENDCAM`;
+        document.body.appendChild(pre);
+      }
+      if (params.has('freeze')) game.paused = true;
+      if (game.stats && match) {
+        const pre = document.createElement('pre');
+        pre.id = 'stats';
+        pre.textContent = 'STATS' + JSON.stringify({ innings: match.innings.map((i) => ({ runs: i.runs, wkts: i.wkts, balls: i.balls })), balls: game.stats }) + 'ENDSTATS';
+        document.body.appendChild(pre);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ loop
+  const clock = new THREE.Clock();
+  // picture-in-picture: side-on view of the pitch so you can watch the batters run
+  // while the main camera follows the ball
+  const pipCam = new THREE.PerspectiveCamera(34, 2, 0.5, 400);
+  pipCam.position.set(19, 3.6, 0.3);
+  pipCam.lookAt(0, 0.9, 0.3);
+  const PIP_HFOV = 2 * Math.atan(12.5 / 19); // keep both creases (+ a little margin) in view
+  const pipFrame = document.getElementById('pip-frame');
+  let pipOn = false;
+  // the window sits bottom-centre, but moves up to the top whenever the ball (or where it is about to
+  // be) would be hidden behind it, e.g. a straight lofted hit coming back towards the camera
+  let pipUp = false, pipUpHold = 0, pipT = 0, pipBlink = 0; // pipT: 0 = bottom, 1 = top
+  let markBall = null;
+  if (DEV && params.has('markball')) {
+    markBall = document.createElement('div');
+    markBall.style.cssText = 'position:fixed;width:14px;height:14px;border:2px solid #f0f;border-radius:50%;z-index:50;pointer-events:none';
+    document.body.appendChild(markBall);
+  }
+  const _bp = new THREE.Vector3();
+  function pipRect() {
+    const w = window.innerWidth, h = window.innerHeight;
+    // bottom-centre, between the joystick and the action buttons
+    const pw = Math.round(Math.min(440, Math.max(200, w - 400), w * 0.34));
+    const ph = Math.round(pw / 2.6);
+    const low = h - ph - 14, high = h <= 480 ? 8 : 12;
+    return { x: Math.round((w - pw) / 2), top: Math.round(low + (high - low) * pipT), w: pw, h: ph, low };
+  }
+  /** is the ball, now or in the next moment, inside the bottom-centre spot (with a margin)? */
+  function ballUnderPip(r, dt) {
+    const w = window.innerWidth, h = window.innerHeight, m = 36;
+    const b = game.ball;
+    for (const k of [0, 0.35]) {
+      _bp.set(b.x + (b.vx || 0) * k, Math.max(0, b.y + (b.vy || 0) * k), b.z + (b.vz || 0) * k);
+      if (game.holder || game.thrown) _bp.set(game.ballPos.x, game.ballPos.y, game.ballPos.z);
+      _bp.project(camera);
+      if (_bp.z > 1) continue; // behind the camera
+      const sx = (_bp.x * 0.5 + 0.5) * w, sy = (-_bp.y * 0.5 + 0.5) * h;
+      if (sx > r.x - m && sx < r.x + r.w + m && sy > r.low - m && sy < r.low + r.h + m) return true;
+    }
+    return false;
+  }
+  function renderPip(dt) {
+    const show = game.pipVisible && !rig.debug;
+    if (show !== pipOn) {
+      pipOn = show;
+      pipFrame.classList.toggle('hidden', !show);
+      document.body.classList.toggle('pip', show);
+      if (show) { pipUp = false; pipT = 0; pipUpHold = 0; pipBlink = 0; }
+    }
+    if (!show) return;
+    const was = pipUp;
+    if (ballUnderPip(pipRect(), dt)) { pipUp = true; pipUpHold = 1.2; }
+    else if ((pipUpHold -= dt) <= 0) pipUp = false; // stay up a moment so it doesn't flicker
+    // jump rather than slide (sliding would drag it across the action): blink out, reappear
+    if (pipUp !== was) pipBlink = 0.14;
+    if (pipBlink > 0) {
+      pipBlink -= dt;
+      pipFrame.style.visibility = 'hidden';
+      if (pipBlink > 0) return;
+      pipT = pipUp ? 1 : 0;
+    }
+    pipFrame.style.visibility = '';
+    if (markBall) {
+      _bp.copy(game.ballPos).project(camera);
+      markBall.style.left = `${(_bp.x * 0.5 + 0.5) * window.innerWidth - 9}px`;
+      markBall.style.top = `${(-_bp.y * 0.5 + 0.5) * window.innerHeight - 9}px`;
+    }
+    const r = pipRect();
+    pipFrame.style.cssText = `left:${r.x}px;top:${r.top}px;width:${r.w}px;height:${r.h}px`;
+    const H = window.innerHeight;
+    const y = H - r.top - r.h; // WebGL viewport origin is bottom-left
+    pipCam.aspect = r.w / r.h;
+    pipCam.fov = (2 * Math.atan(Math.tan(PIP_HFOV / 2) / pipCam.aspect) * 180) / Math.PI;
+    pipCam.updateProjectionMatrix();
+    renderer.setScissorTest(true);
+    renderer.setScissor(r.x, y, r.w, r.h);
+    renderer.setViewport(r.x, y, r.w, r.h);
+    renderer.shadowMap.autoUpdate = false; // reuse this frame's shadow map
+    renderer.render(scene, pipCam);
+    renderer.shadowMap.autoUpdate = true;
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, window.innerWidth, H);
+  }
+
+  function frame() {
+    const dt = Math.min(0.05, clock.getDelta());
+    game.update(dt);
+    stadium.update(dt);
+    rig.update(dt);
+    game.fireworks.update(dt);
+    renderer.render(scene, camera);
+    renderPip(dt);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
+boot();

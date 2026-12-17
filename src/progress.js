@@ -78,13 +78,15 @@ export const KITS = [
 
 export const REVIVE_COST = 100;
 
-const DEFAULT = () => ({ v: 1, coins: 0, stars: {}, bat: 'classic', bats: ['classic'], kit: 'default', kits: ['default'], tut: {}, sound: true, team: 0, played: 0 });
+const DEFAULT = () => ({ v: 1, coins: 0, stars: {}, bat: 'classic', bats: ['classic'], kit: 'default', kits: ['default'], tut: {}, sound: true, team: 0, played: 0, settings: DEFAULT_SETTINGS() });
+export const DEFAULT_SETTINGS = () => ({ volume: 1, replays: 'key', quality: 'auto', time: 'day', scenes: true, pip: true });
 
 export const Save = {
   data: DEFAULT(),
   load() {
     const d = Platform.load();
     this.data = { ...DEFAULT(), ...(d || {}) };
+    this.data.settings = { ...DEFAULT_SETTINGS(), ...((d && d.settings) || {}) };
     return this.data;
   },
   write() { Platform.save(this.data); },

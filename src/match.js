@@ -14,6 +14,8 @@ function newInnings(team, battingIdx, bowlingIdx, bowlingTeam) {
     lastBowler: -1,
     thisOver: [],
     fow: [],
+    log: [], // per ball: over, pitch point, runs, wicket, shot direction (analysis graphics)
+    reviews: { bat: 2, bowl: 2 }, // unsuccessful DRS reviews left per side
   };
 }
 
@@ -106,6 +108,7 @@ export class Match {
         i: x.i, name: x.p.name, bowl: x.p.bowl,
         overs: this.oversOf(f.balls), runs: f.runs, wkts: f.wkts,
         left: Math.max(0, this.maxBowlerOvers - Math.floor(f.balls / 6)),
+        max: this.maxBowlerOvers, done: Math.floor(f.balls / 6),
         ok: !last && (!quota || !anyQuota),
         why: last ? 'Bowled last over' : quota && anyQuota ? 'Quota done' : '',
       };

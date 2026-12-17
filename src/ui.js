@@ -1,5 +1,6 @@
 import { TEAMS } from './teams.js';
 import { LEVELS, BATS, KITS, Save, starRules } from './progress.js';
+import { analysisTab } from './analysis.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -27,6 +28,8 @@ export class UI {
     this.toastTimer = null;
     this.subTimer = null;
     this.timingTimer = null;
+    // extra scorecard tabs (pause, innings break, result)
+    this.extraTabs = (match) => { const t = analysisTab(match); return t ? [t] : []; };
   }
 
   // ------------------------------------------------ menu
@@ -196,8 +199,151 @@ export class UI {
   hide(id) { $(id).classList.add('hidden'); }
   hideScreens() { document.querySelectorAll('.screen').forEach((s) => s.classList.add('hidden')); }
 
+  // ------------------------------------------------ DRS prompt
+  /** ask the user whether to review; calls back with true/false (timeout = accept) */
+  showDrs(title, sub, secs, cb) {
+    const el = $('drs-prompt');
+    $('drs-title').textContent = title;
+    $('drs-sub').textContent = sub;
+    el.classList.remove('hidden');
+    const fill = $('drs-fill');
+    fill.style.transition = 'none'; fill.style.width = '100%';
+    void fill.offsetWidth;
+    fill.style.transition = `width ${secs}s linear`; fill.style.width = '0%';
+    let done = false;
+    const finish = (yes) => {
+      if (done) return;
+      done = true;
+      el.classList.add('hidden');
+      clearTimeout(this.drsTimer);
+      this.drsAnswer = null;
+      cb(yes);
+    };
+    this.drsAnswer = finish;
+    $('drs-yes').onclick = () => finish(true);
+    $('drs-no').onclick = () => finish(false);
+    clearTimeout(this.drsTimer);
+    this.drsTimer = setTimeout(() => finish(false), secs * 1000);
+  }
+
+  hideDrs() { if (this.drsAnswer) this.drsAnswer(false); }
+
+  /** drop a pending prompt without answering (leaving the match) */
+  cancelDrs() { clearTimeout(this.drsTimer); this.drsAnswer = null; $('drs-prompt').classList.add('hidden'); }
+
+  // ------------------------------------------------ highlights
+  /** hl: Highlights store; play(list, mode, title) starts the theatre */
+  showHighlights(hl, play) {
+    const row = (c, i, all) => `<button class="hl-row" data-i="${i}"><span class="hl-kind k-${c.key || 'ball'}">${{ wicket: 'W', boundary: c.desc.includes('SIX') ? '6' : '4', milestone: '★', review: 'TV' }[c.key] || '▶'}</span><span>${c.desc}</span></button>`;
+    const tabs = [
+      { label: `Match highlights (${hl.keys.length})`, key: 'keys' },
+      { label: `Recent balls (${hl.recent.length})`, key: 'recent' },
+      { label: 'By player', key: 'players' },
+    ];
+    const body = $('hl-body'), bar = $('hl-tabs');
+    const draw = (sel) => {
+      bar.innerHTML = tabs.map((t, i) => `<button class="tab${i === sel ? ' sel' : ''}" data-t="${i}">${t.label}</button>`).join('');
+      bar.querySelectorAll('.tab').forEach((b) => { b.onclick = () => draw(+b.dataset.t); });
+      const k = tabs[sel].key;
+      if (k === 'players') {
+        const ps = hl.players();
+        body.innerHTML = ps.length ? `<div class="hl-players">${ps.map((p) => `<button class="hl-player" data-p="${p.name}"><b>${p.name}</b><small>${p.n} moment${p.n > 1 ? 's' : ''}</small></button>`).join('')}</div>`
+          : '<p class="muted">No highlights yet: hit some boundaries!</p>';
+        body.querySelectorAll('.hl-player').forEach((b) => {
+          b.onclick = () => play(hl.keys.filter((c) => c.batter === b.dataset.p), 'player', `${b.dataset.p}: innings highlights`);
+        });
+        return;
+      }
+      const list = k === 'keys' ? hl.keys : [...hl.recent].reverse();
+      body.innerHTML = list.length
+        ? (k === 'keys' ? `<button class="big hl-all">▶ PLAY ALL (${list.length})</button>` : '') + list.map(row).join('')
+        : `<p class="muted">${k === 'keys' ? 'Boundaries, wickets and big moments will appear here.' : 'Bowl a few balls first.'}</p>`;
+      const all = body.querySelector('.hl-all');
+      if (all) all.onclick = () => play(list, 'broadcast', 'Match highlights');
+      body.querySelectorAll('.hl-row').forEach((b) => { b.onclick = () => play([list[+b.dataset.i]], 'broadcast', 'Replay'); });
+    };
+    draw(hl.keys.length ? 0 : 1);
+    this.show('highlights', true);
+  }
+
+  // ------------------------------------------------ settings
+  showSettings(onChange) {
+    const st = Save.data.settings;
+    const defs = [
+      { key: 'sound', label: 'Sound', get: () => Save.data.sound !== false, opts: [[true, 'On'], [false, 'Off']] },
+      { key: 'volume', label: 'Volume', opts: [[0.4, 'Low'], [0.7, 'Medium'], [1, 'High']] },
+      { key: 'replays', label: 'Replays', hint: 'Sixes, wickets and close calls', opts: [['key', 'Key moments'], ['off', 'Off']] },
+      { key: 'pip', label: 'Batters window', hint: 'Side view of the runners', opts: [[true, 'On'], [false, 'Off']] },
+      { key: 'scenes', label: 'Cut-scenes', hint: 'Walk-offs, physio, celebrations', opts: [[true, 'On'], [false, 'Off']] },
+      { key: 'time', label: 'Match time', opts: [['day', 'Day'], ['night', 'Night'], ['random', 'Random']] },
+      { key: 'quality', label: 'Graphics', opts: [['auto', 'Auto'], ['low', 'Low'], ['high', 'High']] },
+    ];
+    const el = $('set-rows');
+    const draw = () => {
+      el.innerHTML = defs.map((d) => {
+        const cur = d.get ? d.get() : st[d.key];
+        return `<div class="set-row"><div class="set-lbl">${d.label}${d.hint ? `<small>${d.hint}</small>` : ''}</div><div class="seg">${
+          d.opts.map(([v, l], i) => `<button data-k="${d.key}" data-i="${i}" class="${v === cur ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
+      }).join('');
+      el.querySelectorAll('.seg button').forEach((b) => {
+        b.onclick = () => {
+          const d = defs.find((x) => x.key === b.dataset.k);
+          const v = d.opts[+b.dataset.i][0];
+          if (d.key === 'sound') Save.data.sound = v; else st[d.key] = v;
+          Save.write();
+          onChange(d.key, v);
+          draw();
+        };
+      });
+    };
+    draw();
+    this.show('settings', true);
+  }
+
+  // ------------------------------------------------ how to play (swipeable cards)
+  showHowto() {
+    const track = $('ht-track'), cards = track.children, n = cards.length;
+    const dots = $('ht-dots');
+    dots.innerHTML = Array.from({ length: n }, (_, i) => `<i data-i="${i}"></i>`).join('');
+    let idx = 0;
+    const go = (i) => {
+      idx = Math.max(0, Math.min(n - 1, i));
+      track.style.transform = `translateX(${-idx * 100}%)`;
+      dots.querySelectorAll('i').forEach((d, k) => d.classList.toggle('on', k === idx));
+      $('ht-prev').disabled = idx === 0;
+      $('ht-next').disabled = idx === n - 1;
+      $('ht-go').textContent = idx === n - 1 ? "LET'S PLAY" : 'NEXT';
+    };
+    $('ht-prev').onclick = () => go(idx - 1);
+    $('ht-next').onclick = () => go(idx + 1);
+    $('ht-go').onclick = () => (idx === n - 1 ? this.hide('howto') : go(idx + 1));
+    dots.querySelectorAll('i').forEach((d) => { d.onclick = () => go(+d.dataset.i); });
+    // swipe
+    let sx = null;
+    track.onpointerdown = (e) => { sx = e.clientX; };
+    track.onpointerup = (e) => {
+      if (sx == null) return;
+      const dx = e.clientX - sx; sx = null;
+      if (Math.abs(dx) > 40) go(idx + (dx < 0 ? 1 : -1));
+    };
+    this.howtoKeys = (e) => {
+      if ($('howto').classList.contains('hidden')) return;
+      if (e.key === 'ArrowRight') go(idx + 1);
+      if (e.key === 'ArrowLeft') go(idx - 1);
+    };
+    window.removeEventListener('keydown', this._htk);
+    this._htk = this.howtoKeys;
+    window.addEventListener('keydown', this._htk);
+    go(0);
+    this.show('howto', true);
+  }
+
   // ------------------------------------------------ toss
   runToss(userTeam, oppTeam, done) {
+    // clear last toss's animation first: re-showing the screen would otherwise replay the flip
+    // before the user has even called
+    $('coin').classList.remove('flip');
+    $('coin').querySelector('.coin-face').textContent = '?';
     this.show('toss');
     const text = $('toss-text');
     $('toss-call').classList.remove('hidden');
@@ -211,6 +357,8 @@ export class UI {
         coin.classList.remove('flip'); void coin.offsetWidth; coin.classList.add('flip');
         text.textContent = '...';
         const result = Math.random() < 0.5 ? 'heads' : 'tails';
+        // the face lands on the result as the spin finishes
+        setTimeout(() => { coin.querySelector('.coin-face').textContent = result === 'heads' ? 'H' : 'T'; }, 600);
         setTimeout(() => {
           if (result === b.dataset.call) {
             text.textContent = `It's ${result}! You won the toss. Bat or bowl?`;
@@ -324,23 +472,27 @@ export class UI {
     $('pace').classList.toggle('locked', locked);
     $('pace').classList.toggle('max', v > 0.82);
   }
-  showBowlerPicker(list, suggested, overLabel, onPick) {
+  showBowlerPicker(list, suggested, overLabel, tip, onPick) {
     $('bp-over').textContent = overLabel;
+    $('bp-tip').textContent = tip || '';
+    $('bp-tip').classList.toggle('hidden', !tip);
     const el = $('bp-list');
     el.innerHTML = '';
-    const typeName = (b) => (b.type === 'spin' ? (b.dir === 'leg' ? 'Leg-spin' : 'Off-spin') : b.type === 'fast' ? 'Fast' : 'Medium');
+    const typeName = (b) => (b.type === 'spin' ? (b.dir === 'leg' ? 'LEG SPIN' : 'OFF SPIN') : b.type === 'fast' ? 'FAST' : 'MEDIUM');
     list.forEach((o, n) => {
       const b = document.createElement('button');
-      b.className = `bp-card t-${o.bowl.type}` + (o.i === suggested ? ' sug' : '');
+      b.className = `bp-row t-${o.bowl.type}` + (o.i === suggested ? ' sug' : '');
       b.disabled = !o.ok;
       const stars = Math.round(o.bowl.skill * 5);
+      // one pip per over of his quota: filled = bowled
+      const pips = Array.from({ length: Math.min(o.max, 10) }, (_, k) => `<i class="${k < o.done ? 'used' : ''}"></i>`).join('');
       b.innerHTML =
-        `<small class="bp-key">${n + 1}</small>` +
-        `<span class="bp-type">${typeName(o.bowl)}</span>` +
-        `<b class="bp-name">${o.name}</b>` +
-        `<span class="bp-stars">${'★'.repeat(stars)}<i>${'★'.repeat(5 - stars)}</i></span>` +
-        `<span class="bp-fig">${o.overs}-${o.runs}-${o.wkts}</span>` +
-        `<span class="bp-left">${o.ok ? `${o.left} over${o.left === 1 ? '' : 's'} left` : o.why}</span>`;
+        `<span class="bp-badge">${typeName(o.bowl)}</span>` +
+        `<span class="bp-who"><b>${o.name}</b><span class="bp-stars">${'★'.repeat(stars)}<i>${'★'.repeat(5 - stars)}</i></span></span>` +
+        `<span class="bp-fig"><b>${o.overs}-${o.runs}-${o.wkts}</b>` +
+        (o.ok ? `<span class="bp-pips">${pips}</span>` : `<span class="bp-why">${o.why}</span>`) + '</span>' +
+        (o.i === suggested ? '<span class="bp-sug">SUGGESTED</span>' : '') +
+        `<small class="bp-key">${n + 1}</small>`;
       b.onpointerdown = (e) => { e.stopPropagation(); e.preventDefault(); if (o.ok) onPick(o.i); };
       el.appendChild(b);
     });
@@ -384,12 +536,33 @@ export class UI {
       <table><tr><th>${bowl.name} bowling</th><th class="num">O</th><th class="num">R</th><th class="num">W</th><th class="num">Econ</th></tr>${brows}</table>`;
   }
 
+  /** tab strip + one scrolling body (avoids two scorecards side by side and nested scrollbars) */
+  renderTabs(el, tabs, sel = 0) {
+    sel = Math.min(sel, tabs.length - 1);
+    const bar = tabs.length > 1
+      ? `<div class="tabs">${tabs.map((t, i) => `<button class="tab${i === sel ? ' sel' : ''}" data-i="${i}" style="--tc:${t.color || '#ffd23f'}">${t.label}</button>`).join('')}</div>`
+      : '';
+    el.innerHTML = `${bar}<div class="tab-body">${tabs[sel].html}</div>`;
+    el.querySelectorAll('.tab').forEach((b) => { b.onclick = () => this.renderTabs(el, tabs, +b.dataset.i); });
+  }
+
+  /** one tab per innings played (latest first unless told otherwise), plus any extra tabs (e.g. analysis) */
+  inningsTabs(match, extra = []) {
+    const tabs = match.innings
+      .filter((inn) => !inn.virtual)
+      .map((inn) => {
+        const t = match.teams[inn.batting];
+        return { label: `${t.name} ${inn.runs}/${inn.wkts}`, color: t.primary, html: this.scorecard(match, inn), inn };
+      });
+    return tabs.concat(extra);
+  }
+
   showBreak(match, onGo) {
     const inn = match.innings[0];
     const chasing = match.teams[1 - inn.batting];
     $('break-title').textContent = 'Innings Break';
     $('break-text').textContent = `${chasing.name} need ${inn.runs + 1} runs to win from ${match.overs} over${match.overs > 1 ? 's' : ''}.`;
-    $('break-card').innerHTML = this.scorecard(match, inn);
+    this.renderTabs($('break-card'), this.inningsTabs(match, this.extraTabs ? this.extraTabs(match) : []));
     $('break-go').textContent = match.innings[0].batting === match.userTeam ? 'DEFEND IT!' : 'START CHASE';
     $('break-go').onclick = onGo;
     this.show('break');
@@ -400,20 +573,25 @@ export class UI {
     const userWon = r.winner === match.userTeam;
     $('result-title').textContent = r.winner === -1 ? "It's a tie!" : userWon ? '🏆 Victory!' : 'Defeat';
     $('result-text').textContent = r.text;
-    $('result-cards').innerHTML = `<div class="cards2"><div>${this.scorecard(match, match.innings[0])}</div><div>${this.scorecard(match, match.innings[1])}</div></div>`;
+    const tabs = this.inningsTabs(match, this.extraTabs ? this.extraTabs(match) : []);
+    // open on the user's own batting card
+    const mine = tabs.findIndex((t) => t.inn && t.inn.batting === match.userTeam);
+    this.renderTabs($('result-cards'), tabs, window.__resTab ?? Math.max(0, mine));
     $('result-coins').innerHTML = match.coinsEarned ? `+${match.coinsEarned} <span class="coin">●</span>` : '';
     $('again-btn').onclick = onAgain;
     $('menu-btn').onclick = onMenu;
     this.show('result');
   }
 
-  showPause(match, { onResume, onQuit, onSound, soundOn }) {
-    $('pause-card').innerHTML = match ? this.scorecard(match, match.inn) : '';
+  showPause(match, { onResume, onQuit, onSettings }) {
+    if (match) {
+      const tabs = this.inningsTabs(match, this.extraTabs ? this.extraTabs(match) : []);
+      const cur = tabs.findIndex((t) => t.inn === match.inn);
+      this.renderTabs($('pause-card'), tabs, Math.max(0, cur));
+    } else $('pause-card').innerHTML = '';
     $('resume-btn').onclick = onResume;
     $('quit-btn').onclick = onQuit;
-    const sb = $('sound-btn');
-    sb.textContent = `SOUND: ${soundOn ? 'ON' : 'OFF'}`;
-    sb.onclick = () => { const on = onSound(); sb.textContent = `SOUND: ${on ? 'ON' : 'OFF'}`; };
+    $('settings-btn').onclick = onSettings;
     this.show('pause', true);
   }
 }

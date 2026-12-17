@@ -60,9 +60,10 @@
     <div id="bowl-controls" class="controls hidden">
       <div id="variations"></div>
       <div id="bowler-pick" class="hidden">
-        <div class="bp-title">CHOOSE YOUR BOWLER <span id="bp-over"></span></div>
+        <div class="bp-head"><b>YOUR BOWLER</b><span id="bp-over"></span></div>
+        <div id="bp-tip"></div>
         <div id="bp-list"></div>
-        <div class="bp-hint">Tap a bowler · Space picks the highlighted one · figures are overs-runs-wickets</div>
+        <div class="bp-hint">Tap a bowler · <b>Space</b> takes the suggested one · figures: overs-runs-wickets</div>
       </div>
       <div id="pace" class="hidden">
         <div class="pace-title">PACE</div>
@@ -76,6 +77,21 @@
       <div class="aim-hint" id="aim-hint">Drag (or move the mouse) to place the pitch marker · pick a delivery · BOWL</div>
     </div>
 
+    <!-- third umpire / DRS overlay -->
+    <div id="review-ui" class="hidden">
+      <div class="rv-top"><span class="rv-badge">TV</span><b id="rv-title">THIRD UMPIRE</b><span id="rv-sub"></span></div>
+      <div id="rv-rows" class="hidden"></div>
+      <div id="rv-verdict" class="hidden"></div>
+      <canvas id="rv-edge" class="hidden" width="900" height="170"></canvas>
+      <div class="rv-skip">Tap or press any key to skip</div>
+    </div>
+    <div id="drs-prompt" class="hidden">
+      <div class="drs-text"><b id="drs-title">Review?</b><span id="drs-sub"></span></div>
+      <button id="drs-yes">REVIEW <small>V</small></button>
+      <button id="drs-no">ACCEPT</button>
+      <div class="drs-bar"><i id="drs-fill"></i></div>
+    </div>
+
     <!-- ================= Screens ================= -->
     <div id="loading" class="screen">
       <div class="load-box">
@@ -87,6 +103,7 @@
     <div id="menu" class="screen hidden">
       <div class="panel menu-panel">
         <div class="coins-chip"><span class="coin">●</span> <b class="coins-val">0</b></div>
+        <button class="gear-btn" id="gear-btn" aria-label="Settings">⚙</button>
         <h1 class="logo">WILLOW<span>STRIKE</span><em>3D</em></h1>
         <p class="tag">Swing hard. Run hard. Win the chase.</p>
         <button id="play-btn" class="big play">▶ PLAY<small id="play-sub">Level 1 · First Steps</small></button>
@@ -129,36 +146,61 @@
     </div>
 
     <div id="howto" class="screen hidden">
-      <div class="panel">
-        <h2>How to play</h2>
-        <div class="howto-grid">
-          <div>
-            <h3>🏏 Batting</h3>
-            <ul>
-              <li><b>Aim</b> with the joystick (or arrow keys / WASD). Leave it centred and the batter picks a shot for the ball.</li>
-              <li><b>HIT</b> (J / Space) = ground shot, <b>LOFT</b> (K) = in the air, <b>BLOCK</b> (L) = defend.</li>
-              <li>Timing is everything: press as the ball arrives. Watch for <i>Early</i> / <i>Late</i> feedback.</li>
-              <li><b>RUN</b> (R) to call a run. Press again while running to go for another.</li>
-            </ul>
-          </div>
-          <div>
-            <h3>🎯 Bowling</h3>
-            <ul>
-              <li>Pick <b>Straight / Inswing / Outswing</b> (spinners: turn, variation, straight) with keys 1–3.</li>
-              <li>Drag on the screen (or move the mouse) to place the <b>pitch marker</b>: full near the batter, short near you.</li>
-              <li>Tap <b>OVER / AROUND</b> (key O) to bowl from over or around the wicket.</li>
-              <li>Press <b>BOWL</b>, then tap again to lock your <b>pace</b> on the bar. Low = slower ball, top red zone = fastest but less accurate.</li>
-            </ul>
-          </div>
+      <div class="panel howto">
+        <div class="ht-track" id="ht-track">
+          <section class="ht-card">
+            <div class="ht-art">🏏</div>
+            <h3>Time your shot</h3>
+            <p>Hit the ball just as it reaches the bat.</p>
+            <div class="ht-keys">
+              <span class="k k-ground">HIT<kbd>J / Space</kbd></span>
+              <span class="k k-loft">LOFT<kbd>K</kbd></span>
+              <span class="k k-block">BLOCK<kbd>L</kbd></span>
+            </div>
+            <p class="ht-sub">Aim with the joystick or arrow keys. Lofted shots go over fielders but can be caught.</p>
+          </section>
+          <section class="ht-card">
+            <div class="ht-art">🏃</div>
+            <h3>Run when it glows</h3>
+            <p>The RUN button lights up when a run is on.</p>
+            <div class="ht-keys"><span class="k k-run">RUN<kbd>R</kbd></span></div>
+            <p class="ht-sub">Tap again while running to go for another one.</p>
+          </section>
+          <section class="ht-card">
+            <div class="ht-art">🎯</div>
+            <h3>Aim, swing, bowl</h3>
+            <p>Drag the yellow marker to where the ball should bounce.</p>
+            <div class="ht-keys">
+              <span class="k">Straight / In / Out<kbd>1 2 3</kbd></span>
+              <span class="k">Over / Around<kbd>O</kbd></span>
+            </div>
+            <p class="ht-sub">Press <b>BOWL</b>, then tap again to lock your pace. The red zone is fastest but less accurate.</p>
+          </section>
+          <section class="ht-card">
+            <div class="ht-art">🧢</div>
+            <h3>You're the captain</h3>
+            <p>Pick who bowls each over and challenge the umpire's calls.</p>
+            <div class="ht-keys">
+              <span class="k">Pick bowler<kbd>1 – 7</kbd></span>
+              <span class="k">Review<kbd>V</kbd></span>
+              <span class="k">Pause<kbd>Esc</kbd></span>
+            </div>
+            <p class="ht-sub">Skip replays with any key or a tap. Rewatch any ball from 📺 Highlights in the pause menu.</p>
+          </section>
         </div>
-        <button class="big" data-close="howto">GOT IT</button>
+        <div class="ht-nav">
+          <button class="ht-arrow" id="ht-prev" aria-label="Previous">‹</button>
+          <div class="ht-dots" id="ht-dots"></div>
+          <button class="ht-arrow" id="ht-next" aria-label="Next">›</button>
+        </div>
+        <button class="big" id="ht-go">NEXT</button>
       </div>
     </div>
 
     <div id="toss" class="screen hidden">
       <div class="panel">
         <h2>The Toss</h2>
-        <div id="coin"><div class="coin-face">🪙</div></div>
+        <div id="coin"><div class="coin-face">?</div></div>
         <p id="toss-text">Call it!</p>
         <div id="toss-call" class="btn-row">
           <button class="big" data-call="heads">HEADS</button>
@@ -191,6 +233,7 @@
         <div id="result-cards" class="card"></div>
         <div class="btn-row">
           <button class="big" id="again-btn">PLAY AGAIN</button>
+          <button class="big ghost" id="hl-btn-result">📺 HIGHLIGHTS</button>
           <button class="big ghost" id="menu-btn">MAIN MENU</button>
         </div>
       </div>
@@ -231,10 +274,34 @@
         <div id="pause-card" class="card"></div>
         <div class="btn-col-menu">
           <button class="big" id="resume-btn">RESUME</button>
-          <button class="big ghost" id="sound-btn">SOUND: ON</button>
+          <button class="big ghost" id="hl-btn-pause">📺 HIGHLIGHTS</button>
+          <button class="big ghost" id="settings-btn">⚙ SETTINGS</button>
           <button class="big ghost" id="quit-btn">QUIT TO MENU</button>
         </div>
       </div>
+    </div>
+
+    <div id="settings" class="screen hidden">
+      <div class="panel settings-panel">
+        <h2>Settings</h2>
+        <div id="set-rows"></div>
+        <button class="big" data-close="settings">DONE</button>
+      </div>
+    </div>
+
+    <div id="highlights" class="screen hidden">
+      <div class="panel wide hl-panel">
+        <h2>📺 Replays &amp; highlights</h2>
+        <div id="hl-tabs" class="tabs"></div>
+        <div id="hl-body" class="tab-body"></div>
+        <button class="big ghost" data-close="highlights">CLOSE</button>
+      </div>
+    </div>
+
+    <div id="theatre-ui" class="hidden">
+      <div class="th-top"><span class="rv-badge">REPLAY</span><b id="th-title"></b></div>
+      <div id="th-caption"></div>
+      <div class="th-btns"><button id="th-next">NEXT ⏭</button><button id="th-close">✕ CLOSE</button></div>
     </div>
 
     <div id="ad-block" class="hidden"><div class="spinner"></div></div>

@@ -14,10 +14,15 @@ npm run build    # production build in dist/ (static files, host anywhere)
 ## Features
 - **Challenges**: 30 levels (chases and defences) with 1–3 stars, a tutorial on the first levels, and saved progress
 - **Coins and Locker**: earn coins and unlock bats (small power boost) and kits
-- **Instant replays** of sixes and wickets in slow motion (skippable), plus fireworks
+- **Instant replays** of sixes and wickets in slow motion (skippable, sometimes from the spider-cam), plus fireworks
+- **Third umpire and DRS**: close run outs go upstairs (side-on crease replay); LBWs get an on-field call that either side can review with ball tracking (pitching, impact, wickets, umpire's call); caught-behind appeals use UltraEdge
+- **Rewatch and highlights**: replay any of the last 8 balls, the match highlights, or one player's innings highlights, at any time from the pause menu or the result screen
+- **Analysis**: wagon wheel, pitch map, runs per over and run-rate worm on the pause, innings-break and result screens
+- **Stadium**: two big screens with the live score and decisions, animated crowd in team colours with flags, banners and the Mexican wave, LED boards, dugouts, pavilion, cameramen, spider-cam, day and night matches under floodlights
+- **Cut-scenes** (skippable): batters walking off and out, the physio after a blow to the helmet
 - **Quick Match**: full limited-overs match against the computer: toss, two innings, target chase and result with scorecards
-- Batting: aimed shots (ground, lofted, block), timing feedback, edges, top edges, running between the wickets
-- Bowling: pace and spin bowlers with variations (straight, inswing, outswing; turn, googly or arm ball, top-spinner), pitch-marker aiming, and a vertical pace bar (slower balls to max effort)
+- Batting: aimed shots (ground, lofted, block) with drives, cover drives, flicks, pulls, cuts, sweeps, upper cuts and scoops; the swing is timed and aimed to meet the ball; timing feedback, edges, top edges, running between the wickets
+- Bowling: choose your bowler each over, over or around the wicket, pace and spin bowlers with variations (straight, inswing, outswing; turn, googly or arm ball, top-spinner), pitch-marker aiming, a vertical pace bar (slower balls to max effort), seam movement and a pitch that wears
 - Dismissals: bowled, caught (including caught and bowled and keeper catches), LBW and run out
 - AI: field placings, fielders chasing, diving, catching and throwing; AI batters pick gaps and judge runs; AI bowlers plan line and length; aggression changes with the match situation
 - 6 fictional teams, 1–20 overs, 3 difficulty levels
@@ -35,7 +40,11 @@ npm run build    # production build in dist/ (static files, host anywhere)
 | Pitch marker | Mouse / arrow keys | Drag |
 | Over / around the wicket | O | OVER / AROUND |
 | Bowl / lock pace | Space (twice) | BOWL (twice) |
+| Choose bowler | 1–7 or Space (suggested) | Tap a bowler |
+| Review (DRS) | V | REVIEW |
+| Skip replay / cut-scene | Any key | Tap |
 | Pause | Esc / P | ❚❚ |
+| Settings | ⚙ on the menu or pause screen | ⚙ |
 
 ## Project layout
 ```
@@ -71,7 +80,7 @@ src/
 
 ## Debug URL parameters (dev server only, stripped from production)
 - `?level=N`: start a challenge level; `&auto=1` lets the AI play it
-- `?screen=levels|locker|revive|cresult|menu`, `&coins=N`, `&stars=N`: preview screens
+- `?screen=levels|locker|revive|cresult|menu|settings|howto|toss|drs`, `&coins=N`, `&stars=N`: preview screens
 - `?nosdk`: skip the CrazyGames SDK (headless testing)
 - `?cover&freeze&force=loft&until=play&after=S&cam=x,y,z,lx,ly,lz,fov`: stage cover renders
 - `?bat=1` / `?bowl=1`: skip menus and start batting or bowling
@@ -79,3 +88,11 @@ src/
 - `&warp=S`: fast-forward S seconds of game time
 - `&stats`: dump ball-by-ball stats into the DOM
 - `&debug`: on-screen error overlay
+- `&tv=lbw`: every ball strikes the pad at a different point; on-field call plus DRS review each ball (mix of out and not out)
+- `&tv=runout`: the batter pushes every ball to a ring fielder and runs; third umpire gives it out
+- `&tv=runnotout`: the same, but the throw arrives just after he's home; third umpire gives it not out
+- `&tv=edge`: half the balls nicked to the keeper, half played and missed; 50/50 umpire call, then DRS with UltraEdge
+- `&forcereview`: the computer always reviews when it may; `&noreplay`: no automatic replays
+- `&sheet=drive@0.2@{"a":0.3}|pull@0.2|...`: pose contact sheet of the striker (each clip at time t with optional params), seen from the off side, the bowler's end and the leg side; with `&nosdk&auto=1&freeze`
+- `&force=loft|ground|defend|leave|none&angle=A`, `&deliv=x,z`: force the computer batter's shot / bowler's pitching spot
+- `&time=day|night`, `&diff=easy|medium|hard`

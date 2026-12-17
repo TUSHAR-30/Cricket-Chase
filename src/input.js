@@ -4,7 +4,7 @@ export class Input {
     this.canvas = canvas;
     this.keys = new Set();
     this.joy = { x: 0, y: 0, active: false, id: null };
-    this.handlers = { action: () => {}, aimDelta: () => {}, aimHover: () => {}, variation: () => {}, side: () => {}, pause: () => {} };
+    this.handlers = { action: () => {}, aimDelta: () => {}, aimHover: () => {}, variation: () => {}, side: () => {}, pause: () => {}, review: () => {}, anyKey: () => {} };
     this.enabled = { bat: false, bowl: false };
     this.bindKeys();
     this.bindJoystick();
@@ -21,6 +21,8 @@ export class Input {
       if (e.repeat) { this.keys.add(k); return; }
       this.keys.add(k);
       if (k === 'escape' || k === 'p') { this.handlers.pause(); return; }
+      if (k === 'v') this.handlers.review();
+      this.handlers.anyKey(k);
       if (this.enabled.bat && map[k]) { e.preventDefault(); this.handlers.action(map[k]); this.flash(map[k]); }
       if (this.enabled.bowl) {
         if (k === ' ' || k === 'enter' || k === 'b') { e.preventDefault(); this.handlers.action('bowl'); this.flash('bowl'); }

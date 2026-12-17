@@ -1,12 +1,104 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { Crowd } from './crowd.js';
 import { BOUNDARY_R, STUMPS_Z, STUMP_H } from './constants.js';
-import { makeFieldTexture, makePitchTexture, makeAdTextures } from './textures.js';
+import { makeFieldTexture, makePitchTexture, makeAdTextures, makeGrassDetail } from './textures.js';
 
-const CROWD_COLORS = [
-  '#e63946', '#f1faee', '#a8dadc', '#457b9d', '#1d3557', '#ffb703', '#fb8500', '#8ecae6',
-  '#ffffff', '#2a9d8f', '#e9c46a', '#f4a261', '#e76f51', '#9b5de5', '#f15bb5', '#00bbf9',
-  '#00f5d4', '#222222', '#ff006e', '#3a86ff',
-];
+
+const strutUp = new THREE.Vector3(0, 1, 0);
+/** a straight steel member from a to b */
+function strut(a, b, w, mat) {
+  const len = a.distanceTo(b);
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, len, w), mat);
+  m.position.copy(a).add(b).multiplyScalar(0.5);
+  m.quaternion.setFromUnitVectors(strutUp, b.clone().sub(a).normalize());
+  return m;
+}
+
+function colored(geo, color) {
+  const g = geo.toNonIndexed();
+  const n = g.attributes.position.count, arr = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) color.toArray(arr, i * 3);
+  g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  g.deleteAttribute('uv');
+  return g;
+}
+
+function glowTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.2, 'rgba(255,250,220,0.8)'); g.addColorStop(0.5, 'rgba(255,240,200,0.18)'); g.addColorStop(1, 'rgba(255,240,200,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+
+function pavilionTexture() {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 256;
+  const x = c.getContext('2d');
+  x.fillStyle = '#a4553d'; x.fillRect(0, 0, 512, 256);
+  x.fillStyle = 'rgba(0,0,0,.08)';
+  for (let y = 0; y < 256; y += 6) x.fillRect(0, y, 512, 1);
+  // three floors of arched windows and a balcony band
+  for (let f = 0; f < 3; f++) {
+    const y = 30 + f * 75;
+    x.fillStyle = '#efe9da'; x.fillRect(0, y + 52, 512, 6);
+    for (let i = 0; i < 12; i++) {
+      const wx = 14 + i * 42;
+      x.fillStyle = '#efe9da'; x.fillRect(wx - 3, y - 3, 26, 46);
+      x.fillStyle = f === 1 ? '#ffe9a8' : '#2c3a4f'; x.fillRect(wx, y, 20, 40);
+      x.beginPath(); x.arc(wx + 10, y, 10, Math.PI, 0); x.fill();
+    }
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function clockTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const x = c.getContext('2d');
+  x.fillStyle = '#f6f1e2'; x.beginPath(); x.arc(64, 64, 62, 0, Math.PI * 2); x.fill();
+  x.strokeStyle = '#222'; x.lineWidth = 4; x.stroke();
+  for (let i = 0; i < 12; i++) { const a = (i / 12) * Math.PI * 2; x.fillStyle = '#222'; x.fillRect(64 + Math.sin(a) * 50 - 2, 64 - Math.cos(a) * 50 - 5, 4, 10); }
+  x.lineWidth = 5; x.beginPath(); x.moveTo(64, 64); x.lineTo(64, 28); x.stroke();
+  x.lineWidth = 4; x.beginPath(); x.moveTo(64, 64); x.lineTo(92, 72); x.stroke();
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/**
+ * Seats painted on the stands: coloured blocks round the ground with grey aisles; on each tier the
+ * riser (seat backs) is coloured and the tread (walkway) concrete. Rows follow the lathe profile.
+ */
+function seatTexture(pts) {
+  const segs = pts.length - 1, W = 1024, rowH = 4, H = segs * rowH;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  const blocks = ['#24427a', '#2b4f8f', '#24427a', '#2b4f8f', '#7a2a36', '#24427a', '#2b4f8f', '#a9802e'];
+  const nBlocks = 48;
+  for (let j = 0; j < segs; j++) {
+    const a = pts[j], b = pts[j + 1];
+    const riser = Math.abs(a.x - b.x) < 1e-3 && j > 1 && j < segs - 2;
+    const y = j * rowH;
+    if (!riser) { x.fillStyle = j <= 1 || j >= segs - 2 ? '#3a4152' : '#7d8597'; x.fillRect(0, y, W, rowH); continue; }
+    for (let k = 0; k < nBlocks; k++) {
+      x.fillStyle = blocks[k % blocks.length];
+      x.fillRect((k * W) / nBlocks, y, W / nBlocks, rowH);
+    }
+    // seat gaps
+    x.fillStyle = 'rgba(0,0,0,.25)';
+    for (let k = 0; k < W; k += 4) x.fillRect(k, y, 1, rowH);
+  }
+  // aisles
+  x.fillStyle = '#8d94a3';
+  for (let k = 0; k < nBlocks; k++) x.fillRect((k * W) / nBlocks, 0, 3, H);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.NearestFilter;
+  tex.anisotropy = 4;
+  return tex;
+}
 
 class Stumps {
   constructor(scene, z) {
@@ -111,12 +203,16 @@ export class Stadium {
         top: { value: new THREE.Color('#2f6fc4') },
         mid: { value: new THREE.Color('#8fc0ef') },
         bottom: { value: new THREE.Color('#e7f1fb') },
+        stars: { value: 0 },
       },
       vertexShader: `varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
-      fragmentShader: `uniform vec3 top; uniform vec3 mid; uniform vec3 bottom; varying vec3 vP;
+      fragmentShader: `uniform vec3 top; uniform vec3 mid; uniform vec3 bottom; uniform float stars; varying vec3 vP;
+        float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
         void main(){ float h = vP.y; vec3 c = h > 0.12 ? mix(mid, top, smoothstep(0.12, 0.7, h)) : mix(bottom, mid, smoothstep(-0.05, 0.12, h));
-        gl_FragColor = vec4(c, 1.0); }`,
+          if (stars > 0.5 && h > 0.15) { vec3 q = floor(vP * 260.0); float s = hash(q); c += vec3(step(0.9975, s) * (0.6 + 0.4 * fract(s * 91.0))) * smoothstep(0.15, 0.35, h); }
+          gl_FragColor = vec4(c, 1.0); }`,
     });
+    this.skyMat = mat;
     const sky = new THREE.Mesh(geo, mat);
     sky.renderOrder = -1;
     this.scene.add(sky);
@@ -125,10 +221,16 @@ export class Stadium {
 
   buildGround() {
     const tex = makeFieldTexture(this.lowSpec);
-    const ground = new THREE.Mesh(
-      new THREE.CircleGeometry(80, 128),
-      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 }),
-    );
+    const gmat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 });
+    // tiled blade-level detail on top of the painted field
+    const detail = makeGrassDetail();
+    gmat.onBeforeCompile = (sh) => {
+      sh.uniforms.detailMap = { value: detail };
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform sampler2D detailMap;')
+        .replace('#include <map_fragment>', '#include <map_fragment>\n  diffuseColor.rgb *= mix(0.86, 1.14, texture2D(detailMap, vMapUv * 90.0).r);');
+    };
+    const ground = new THREE.Mesh(new THREE.CircleGeometry(80, 128), gmat);
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
     this.scene.add(ground);
@@ -161,12 +263,27 @@ export class Stadium {
     const w = (2 * Math.PI * r) / n;
     const geo = new THREE.PlaneGeometry(w * 0.995, 1.0);
     const mats = ads.map((t) => new THREE.MeshStandardMaterial({ map: t, roughness: 0.6, emissive: '#ffffff', emissiveMap: t, emissiveIntensity: 0.25 }));
+    this.adMats = mats;
+    this.boards = [];
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2;
       const m = new THREE.Mesh(geo, mats[i % mats.length]);
       m.position.set(Math.sin(a) * r, 0.5, Math.cos(a) * r);
       m.rotation.y = a + Math.PI;
       this.scene.add(m);
+      this.boards.push(m);
+    }
+    this.adShift = 0; this.adT = 6; this.flashT = 0;
+    // LED flash panels for FOUR / SIX / WICKET
+    this.flashMats = {};
+    for (const [k, txt, bg, fg] of [['four', 'FOUR!', '#0d7a3a', '#bfffd6'], ['six', 'SIX!', '#7a5a00', '#ffe27a'], ['out', 'WICKET!', '#8a0d1a', '#ffd0d6']]) {
+      const c = document.createElement('canvas'); c.width = 512; c.height = 64;
+      const x = c.getContext('2d');
+      x.fillStyle = bg; x.fillRect(0, 0, 512, 64);
+      x.font = 'italic 900 50px system-ui, sans-serif'; x.textAlign = 'center'; x.fillStyle = fg;
+      for (const dx of [-170, 0, 170]) x.fillText(txt, 256 + dx, 50);
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+      this.flashMats[k] = new THREE.MeshStandardMaterial({ map: t, emissive: '#ffffff', emissiveMap: t, emissiveIntensity: 0.6 });
     }
     // sight screens
     const ssMat = new THREE.MeshStandardMaterial({ color: '#1b2230', roughness: 0.9 });
@@ -192,7 +309,7 @@ export class Stadium {
     pts.push(new THREE.Vector2(last.x + 1, last.y + 8));
     pts.reverse(); // lathe faces outward otherwise
     const standGeo = new THREE.LatheGeometry(pts, this.lowSpec ? 64 : 128);
-    const stand = new THREE.Mesh(standGeo, new THREE.MeshStandardMaterial({ color: '#3e4a63', roughness: 0.9, side: THREE.DoubleSide }));
+    const stand = new THREE.Mesh(standGeo, new THREE.MeshStandardMaterial({ map: seatTexture(pts), roughness: 0.85, side: THREE.DoubleSide }));
     this.scene.add(stand);
 
     // roof
@@ -204,43 +321,8 @@ export class Stadium {
     );
     this.scene.add(roof);
 
-    // crowd (instanced)
-    const count = this.lowSpec ? 3000 : 7000;
-    const geo = new THREE.BoxGeometry(0.5, 0.7, 0.38);
-    const mat = new THREE.MeshLambertMaterial({ color: '#ffffff' });
-    const crowd = new THREE.InstancedMesh(geo, mat, count);
-    const headGeo = new THREE.SphereGeometry(0.15, 8, 6);
-    headGeo.translate(0, 0.52, 0);
-    const heads = new THREE.InstancedMesh(headGeo, new THREE.MeshLambertMaterial({ color: '#ffffff' }), count);
-    const SKIN = ['#8d5a3b', '#b07650', '#c58c5c', '#e0ac7e', '#6b4429', '#f1c9a5'];
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(1, 1, 1);
-    const col = new THREE.Color();
-    this.crowdBase = [];
-    for (let i = 0; i < count; i++) {
-      let a;
-      do { a = Math.random() * Math.PI * 2; } while (Math.abs(Math.sin(a)) < 0.12);
-      const tier = this.tiers[(Math.random() * this.tiers.length) | 0];
-      const r = tier.r + (Math.random() - 0.5) * 0.6;
-      p.set(Math.sin(a) * r, tier.y + 0.35, Math.cos(a) * r);
-      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), a + Math.PI);
-      const sc = 0.9 + Math.random() * 0.25;
-      s.set(sc, sc, sc);
-      m.compose(p, q, s);
-      crowd.setMatrixAt(i, m);
-      heads.setMatrixAt(i, m);
-      col.set(CROWD_COLORS[(Math.random() * CROWD_COLORS.length) | 0]);
-      crowd.setColorAt(i, col);
-      col.set(SKIN[(Math.random() * SKIN.length) | 0]);
-      heads.setColorAt(i, col);
-      this.crowdBase.push({ p: p.clone(), q: q.clone(), s: sc, ph: Math.random() * Math.PI * 2 });
-    }
-    crowd.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    heads.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.crowd = crowd;
-    this.heads = heads;
-    this.scene.add(crowd);
-    this.scene.add(heads);
-    this._m = m; this._p = new THREE.Vector3(); this._s = new THREE.Vector3();
+    // crowd (GPU-animated, see crowd.js)
+    this.crowdFx = new Crowd(this.scene, this.tiers, { count: this.lowSpec ? 3200 : 7000, lowSpec: this.lowSpec });
   }
 
   buildLights() {
@@ -264,33 +346,232 @@ export class Stadium {
     rim.position.set(-25, 18, 60);
     this.scene.add(rim);
 
-    // floodlight towers (decorative)
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#9aa3ad', metalness: 0.6, roughness: 0.4 });
-    const lampMat = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#fffbe6', emissiveIntensity: 1.2 });
+    // floodlight towers: tapering lattice masts with a lamp bank and a glow for night games
+    const steel = new THREE.MeshStandardMaterial({ color: '#a7afb8', metalness: 0.55, roughness: 0.45 });
+    this.lampMat = new THREE.MeshStandardMaterial({ color: '#f4f4ef', emissive: '#fffbe6', emissiveIntensity: 0.4 });
+    this.glows = [];
+    const glowTex = glowTexture();
+    this.towerHeads = [];
     for (let k = 0; k < 4; k++) {
       const a = Math.PI / 4 + (k * Math.PI) / 2;
-      const r = 104;
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 1.2, 50, 8), poleMat);
-      pole.position.set(Math.sin(a) * r, 25, Math.cos(a) * r);
-      this.scene.add(pole);
+      const r = 104, H = 52;
+      const tower = new THREE.Group();
+      tower.position.set(Math.sin(a) * r, 0, Math.cos(a) * r);
+      tower.rotation.y = a + Math.PI;
+      const legs = [];
+      for (const [lx, lz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        const bottom = new THREE.Vector3(lx * 2.4, 0, lz * 2.4), top = new THREE.Vector3(lx * 0.7, H, lz * 0.7);
+        legs.push([bottom, top]);
+        tower.add(strut(bottom, top, 0.22, steel));
+      }
+      // cross bracing every few metres
+      for (let y = 4; y < H - 2; y += 4.5) {
+        const u0 = y / H, u1 = Math.min(1, (y + 4.5) / H);
+        for (let l = 0; l < 4; l++) {
+          const A = legs[l], B = legs[(l + 1) % 4];
+          const p0 = A[0].clone().lerp(A[1], u0), p1 = B[0].clone().lerp(B[1], u1);
+          tower.add(strut(p0, p1, 0.07, steel));
+        }
+      }
       const head = new THREE.Group();
-      head.position.set(Math.sin(a) * r, 51, Math.cos(a) * r);
-      head.rotation.y = a + Math.PI;
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(10, 6, 0.8), poleMat);
-      head.add(frame);
-      for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) {
-        const l = new THREE.Mesh(new THREE.BoxGeometry(2, 1.4, 0.2), lampMat);
-        l.position.set(-3.6 + i * 2.4, -1.8 + j * 1.8, 0.45);
+      head.position.set(0, H + 1, 0);
+      head.rotation.x = 0.35;
+      head.add(new THREE.Mesh(new THREE.BoxGeometry(11, 6.5, 0.8), steel));
+      for (let i = 0; i < 5; i++) for (let j = 0; j < 3; j++) {
+        const l = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.5, 0.25), this.lampMat);
+        l.position.set(-4.2 + i * 2.1, -2 + j * 2, 0.5);
         head.add(l);
       }
-      head.rotation.x = 0.35;
-      this.scene.add(head);
+      const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: '#fff6d8', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
+      glow.scale.set(34, 22, 1);
+      glow.position.set(0, 0, 2);
+      head.add(glow);
+      this.glows.push(glow);
+      tower.add(head);
+      this.scene.add(tower);
+      this.towerHeads.push(head);
+    }
+    this.hemi = hemi;
+    this.rim = rim;
+    this.buildDugouts();
+    this.buildPavilion();
+    this.buildSpider();
+    this.buildCameramen();
+  }
+
+  /** spider-cam: a camera pod on four cables from the light towers, drifting over the ground */
+  buildSpider() {
+    const pod = new THREE.Group();
+    const dark = new THREE.MeshStandardMaterial({ color: '#202630', metalness: 0.4, roughness: 0.5 });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.6, 1.1), dark);
+    const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.5, 10), new THREE.MeshStandardMaterial({ color: '#0b0d12', metalness: 0.8, roughness: 0.2 }));
+    lens.rotation.x = Math.PI / 2; lens.position.set(0, -0.45, 0.3);
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.35, 12, 8), dark); ball.position.y = -0.45;
+    pod.add(body, ball, lens);
+    this.scene.add(pod);
+    const cableMat = new THREE.LineBasicMaterial({ color: '#2b2f36', transparent: true, opacity: 0.55 });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(8 * 3), 3));
+    const cables = new THREE.LineSegments(g, cableMat);
+    cables.frustumCulled = false;
+    this.scene.add(cables);
+    this.spider = { pod, cables, t: Math.random() * 100, pos: new THREE.Vector3(0, 24, 0) };
+    this.towerTops = this.towerHeads.map((h) => { const v = new THREE.Vector3(); h.getWorldPosition(v); v.y += 3; return v; });
+  }
+
+  updateSpider(dt) {
+    const sp = this.spider;
+    sp.t += dt * 0.05;
+    // lazy figure-of-eight over the square, higher when far from the pitch
+    sp.pos.set(Math.sin(sp.t * 1.3) * 28, 22 + Math.sin(sp.t * 0.7) * 4, Math.sin(sp.t * 2.1) * 20 - 6);
+    sp.pod.position.copy(sp.pos);
+    const a = sp.cables.geometry.attributes.position;
+    this.towerTops.forEach((t, i) => { a.setXYZ(i * 2, t.x, t.y, t.z); a.setXYZ(i * 2 + 1, sp.pos.x, sp.pos.y + 0.3, sp.pos.z); });
+    a.needsUpdate = true;
+  }
+
+  /** TV cameramen on their platforms behind each sight-screen and at square leg */
+  buildCameramen() {
+    const metal = new THREE.MeshStandardMaterial({ color: '#30363f', metalness: 0.5, roughness: 0.5 });
+    const shirt = new THREE.MeshStandardMaterial({ color: '#1b1f27' });
+    const skin = new THREE.MeshStandardMaterial({ color: '#b07650' });
+    for (const [x, z, face] of [[3.5, -(BOUNDARY_R + 2.2), 0], [-(BOUNDARY_R + 2.2), 12, Math.PI / 2], [-3.5, BOUNDARY_R + 2.2, Math.PI]]) {
+      const g = new THREE.Group();
+      g.position.set(x, 0, z);
+      g.rotation.y = face;
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.4, 1.6), metal); deck.position.y = 0.2;
+      const tripod = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.25, 1.4, 6), metal); tripod.position.set(0, 1.1, 0.2);
+      const cam = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.9), metal); cam.position.set(0, 1.9, 0.3);
+      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.6, 10), metal); lens.rotation.x = Math.PI / 2; lens.position.set(0, 1.9, 0.95);
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.65, 0.3), shirt); body.position.set(0, 1.55, -0.35);
+      const legs = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.75, 0.25), shirt); legs.position.set(0, 0.8, -0.35);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 8), skin); head.position.set(0, 2.0, -0.3);
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 4, 0, Math.PI * 2, 0, 1.2), shirt); cap.position.set(0, 2.02, -0.3);
+      const phones = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.025, 6, 12, Math.PI), metal); phones.position.set(0, 2.02, -0.3);
+      g.add(deck, tripod, cam, lens, body, legs, head, cap, phones);
+      this.scene.add(g);
     }
   }
 
+  buildDugouts() {
+    // a dugout each side of the pavilion end: shelter, bench and the waiting team
+    const shell = new THREE.MeshStandardMaterial({ color: '#2a3140', roughness: 0.7 });
+    const glass = new THREE.MeshStandardMaterial({ color: '#9fc6e8', roughness: 0.1, metalness: 0.2, transparent: true, opacity: 0.45 });
+    this.dugouts = [];
+    for (const [a, side] of [[-Math.PI / 2 - 0.22, 0], [-Math.PI / 2 + 0.22, 1]]) {
+      const g = new THREE.Group();
+      const r = BOUNDARY_R + 5.2;
+      g.position.set(Math.sin(a) * r, 0, Math.cos(a) * r);
+      g.rotation.y = a + Math.PI;
+      const back = new THREE.Mesh(new THREE.BoxGeometry(9, 2.6, 0.3), shell); back.position.set(0, 1.3, -1.3);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.12, 2.8), glass); roof.position.set(0, 2.55, 0); roof.rotation.x = 0.08;
+      const s1 = new THREE.Mesh(new THREE.BoxGeometry(0.15, 2.5, 2.6), shell); s1.position.set(-4.6, 1.25, 0);
+      const s2 = s1.clone(); s2.position.x = 4.6;
+      const bench = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.45, 0.5), new THREE.MeshStandardMaterial({ color: '#5b6474' })); bench.position.set(0, 0.22, -0.8);
+      g.add(back, roof, s1, s2, bench);
+      this.scene.add(g);
+      this.dugouts.push({ g, side, players: null });
+    }
+    this.dugoutPos = this.dugouts.map((d) => d.g.position.clone());
+  }
+
+  /** seated squad members in the dugouts, in their team colours */
+  dressDugouts(home, away) {
+    for (const d of this.dugouts) {
+      if (d.players) { d.g.remove(d.players); d.players.geometry.dispose(); }
+      const shirt = new THREE.Color(d.side ? away : home);
+      const parts = [];
+      for (let i = 0; i < 6; i++) {
+        const x = -3.3 + i * 1.3 + (Math.random() - 0.5) * 0.2;
+        const skin = new THREE.Color(['#8d5a3b', '#c58c5c', '#e0ac7e', '#6b4429'][i % 4]);
+        parts.push(colored(new THREE.BoxGeometry(0.44, 0.55, 0.28).translate(x, 0.78, -0.82), shirt));
+        parts.push(colored(new THREE.BoxGeometry(0.4, 0.14, 0.45).translate(x, 0.5, -0.6), new THREE.Color('#e8e8e8')));
+        parts.push(colored(new THREE.BoxGeometry(0.36, 0.45, 0.14).translate(x, 0.24, -0.38), new THREE.Color('#e8e8e8')));
+        parts.push(colored(new THREE.SphereGeometry(0.13, 7, 5).translate(x, 1.2, -0.82), skin));
+        parts.push(colored(new THREE.SphereGeometry(0.14, 7, 3, 0, Math.PI * 2, 0, 1.3).translate(x, 1.22, -0.83), shirt.clone().multiplyScalar(0.6)));
+      }
+      const geo = mergeGeometries(parts, false);
+      for (const p of parts) p.dispose();
+      d.players = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true }));
+      d.g.add(d.players);
+    }
+  }
+
+  buildPavilion() {
+    // the old pavilion on the skyline behind the dugouts, with a clock tower
+    const brick = new THREE.MeshStandardMaterial({ map: pavilionTexture(), roughness: 0.85 });
+    const roofMat = new THREE.MeshStandardMaterial({ color: '#7a2f24', roughness: 0.7 });
+    const trim = new THREE.MeshStandardMaterial({ color: '#efe9da', roughness: 0.6 });
+    const g = new THREE.Group();
+    const a = -Math.PI / 2, r = 112;
+    g.position.set(Math.sin(a) * r, 0, Math.cos(a) * r);
+    g.rotation.y = a + Math.PI;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(46, 30, 14), brick); body.position.y = 15;
+    const roof = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 10, 8, 4, 1), roofMat);
+    roof.rotation.y = Math.PI / 4; roof.scale.set(3.3, 1, 1); roof.position.y = 34;
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(6, 14, 6), trim); tower.position.set(0, 37, 3);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(4.6, 6, 4), roofMat); cap.position.set(0, 47, 3); cap.rotation.y = Math.PI / 4;
+    const clock = new THREE.Mesh(new THREE.CircleGeometry(2.1, 24), new THREE.MeshStandardMaterial({ map: clockTexture(), emissive: '#fffbe6', emissiveIntensity: 0.15 }));
+    clock.position.set(0, 39, 6.05);
+    const flag = new THREE.Mesh(new THREE.PlaneGeometry(3, 1.8), new THREE.MeshStandardMaterial({ color: '#ffd23f', side: THREE.DoubleSide })); flag.position.set(1.6, 52.5, 3);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 6, 5), trim); pole.position.set(0, 51, 3);
+    g.add(body, roof, tower, cap, clock, flag, pole);
+    this.scene.add(g);
+    this.pavFlag = flag;
+  }
+
+  /** time of day: 'day' or 'night' (floodlights on, dark sky with stars) */
+  setTime(mode) {
+    const night = mode === 'night';
+    this.night = night;
+    const u = this.skyMat.uniforms;
+    u.top.value.set(night ? '#03050c' : '#2f6fc4');
+    u.mid.value.set(night ? '#0b1430' : '#8fc0ef');
+    u.bottom.value.set(night ? '#27304d' : '#e7f1fb');
+    u.stars.value = night ? 1 : 0;
+    this.scene.fog.color.set(night ? '#0d1328' : '#d7e6f4');
+    this.hemi.color.set(night ? '#b9c8ff' : '#e4f0ff');
+    this.hemi.groundColor.set(night ? '#1d2b18' : '#3d5a2a');
+    this.hemi.intensity = night ? 0.55 : 1.15;
+    // at night the key light is the floodlights: cooler, from high above the ground
+    this.sun.color.set(night ? '#f2f6ff' : '#fff3dc');
+    this.sun.intensity = night ? 2.6 : 2.4;
+    this.sun.position.set(night ? -20 : 30, night ? 85 : 70, night ? -25 : -35);
+    this.rim.intensity = night ? 1.3 : 0.9;
+    this.lampMat.emissiveIntensity = night ? 3.2 : 0.4;
+    for (const gl of this.glows) gl.material.opacity = night ? 0.95 : 0;
+    this.crowdFx.uniforms.uNight.value = night ? 1 : 0;
+  }
+
   celebrate(intensity = 1, duration = 3) {
-    this.cheer = Math.max(this.cheer, intensity);
-    this.cheerTime = duration;
+    this.crowdFx.celebrate(intensity, duration);
+    this.quietT = 0;
+  }
+
+  setTeams(home, away) { this.crowdFx.setTeams(home, away); this.dressDugouts(home, away); }
+
+  /** boundary boards flash FOUR / SIX / WICKET for a moment */
+  flashBoards(kind, secs = 3) {
+    if (!this.flashMats[kind]) return;
+    this.flashKind = kind;
+    this.flashT = secs;
+  }
+
+  updateBoards(dt) {
+    if (this.flashT > 0) {
+      this.flashT -= dt;
+      const on = Math.floor(this.flashT * 4) % 2 === 0;
+      for (let i = 0; i < this.boards.length; i++) this.boards[i].material = on || i % 2 ? this.flashMats[this.flashKind] : this.adMats[(i + this.adShift) % this.adMats.length];
+      if (this.flashT <= 0) this.adT = 0;
+      return;
+    }
+    this.adT -= dt;
+    if (this.adT <= 0) {
+      // the LED ring rolls on to the next set of adverts
+      this.adT = 7;
+      this.adShift = (this.adShift + 1) % this.adMats.length;
+      for (let i = 0; i < this.boards.length; i++) this.boards[i].material = this.adMats[(i + this.adShift) % this.adMats.length];
+    }
   }
 
   update(dt) {
@@ -299,27 +580,9 @@ export class Stadium {
       this.strikerStumps.update(dt);
       this.bowlerStumps.update(dt);
     }
-    if (this.cheerTime > 0) {
-      this.cheerTime -= dt;
-      if (this.cheerTime <= 0) this.cheer = 0;
-    }
-    const target = this.cheer;
-    this._cur = (this._cur || 0) + (target - (this._cur || 0)) * Math.min(1, dt * 4);
-    const amt = this._cur;
-    if (amt < 0.01 && this._still) return;
-    this._still = amt < 0.01;
-    const m = this._m, p = this._p, s = this._s;
-    const t = this.t;
-    for (let i = 0; i < this.crowdBase.length; i++) {
-      const b = this.crowdBase[i];
-      p.copy(b.p);
-      p.y += Math.max(0, Math.sin(t * 11 + b.ph)) * 0.35 * amt;
-      s.set(b.s, b.s, b.s);
-      m.compose(p, b.q, s);
-      this.crowd.setMatrixAt(i, m);
-      this.heads.setMatrixAt(i, m);
-    }
-    this.crowd.instanceMatrix.needsUpdate = true;
-    this.heads.instanceMatrix.needsUpdate = true;
+    this.quietT = (this.quietT || 0) + dt;
+    this.crowdFx.update(dt, this.quietT > 12);
+    this.updateBoards(dt);
+    if (this.spider) this.updateSpider(dt);
   }
 }

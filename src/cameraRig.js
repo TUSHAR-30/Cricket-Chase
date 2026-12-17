@@ -86,7 +86,20 @@ export class CameraRig {
     this.snap();
   }
 
-  endReplay() { this.replay = null; this.setBowlView(true); }
+  endReplay() { this.replay = null; this.spider = null; this.setBowlView(true); }
+
+  /** follow the replayed ball from the spider-cam */
+  useSpider(pos) { this.spider = pos; if (this.replay) this.replay.fixed = false; }
+
+  /** a fixed shot (third-umpire / DRS camera work); snap = cut instead of easing */
+  setShot(pos, look, fov, snap = true) {
+    this.mode = 'fixed';
+    this.replay = null;
+    this.targetPos.copy(pos);
+    this.targetLook.copy(look);
+    this.targetFov = this.fitFov(fov, fov * 1.2);
+    if (snap) this.snap();
+  }
 
   setCelebrate(pos) {
     this.mode = 'fixed';
@@ -124,7 +137,8 @@ export class CameraRig {
         const d = this.pos.distanceTo(this.targetLook);
         this.targetFov = clamp((2 * Math.atan(9 / Math.max(1, d)) * 180) / Math.PI, 9, 42);
         // drift the camera a little toward the ball for a cinematic feel
-        this.targetPos.set(-2.5 + b.x * 0.08, 3.2 + Math.min(10, b.y * 0.15), 21 + (b.z - 9) * 0.05);
+        if (this.spider) this.targetPos.copy(this.spider).y -= 0.6;
+        else this.targetPos.set(-2.5 + b.x * 0.08, 3.2 + Math.min(10, b.y * 0.15), 21 + (b.z - 9) * 0.05);
       }
     } else if (this.mode === 'follow' && this.followTarget) {
       const b = this.followTarget();

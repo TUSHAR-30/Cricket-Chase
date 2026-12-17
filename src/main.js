@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { Theatre } from './highlights.js';
 import { Stadium } from './stadium.js';
 import { CameraRig } from './cameraRig.js';
 import { UI } from './ui.js';
@@ -32,7 +33,9 @@ async function boot() {
   await nextFrame();
 
   const device = Platform.deviceType;
-  const lowSpec = device ? device !== 'desktop' : (isTouch || Math.min(window.innerWidth, window.innerHeight) < 600);
+  const autoLow = device ? device !== 'desktop' : (isTouch || Math.min(window.innerWidth, window.innerHeight) < 600);
+  const q = Save.data.settings.quality;
+  const lowSpec = q === 'auto' ? autoLow : q === 'low';
 
   const canvas = document.getElementById('c');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: !lowSpec, powerPreference: 'high-performance' });
@@ -52,8 +55,56 @@ async function boot() {
   const rig = new CameraRig(camera);
   const audio = new Audio();
   audio.enabled = Save.data.sound !== false;
+  audio.volume = Save.data.settings.volume;
   const input = new Input(canvas);
   const game = new Game({ scene, camera, rig, ui, audio, stadium, input });
+
+  // ------------------------------------------------------------------ settings
+  function applySetting(key, v) {
+    if (key === 'sound') audio.setEnabled(v);
+    if (key === 'volume') audio.setVolume(v);
+    if (key === 'replays') game.replaysOn = v !== 'off';
+    if (key === 'pip') game.pipEnabled = v;
+    if (key === 'scenes') game.cutScenes = v;
+    if (key === 'time') game.matchTime = v;
+    if (key === 'quality') {
+      const low = v === 'auto' ? autoLow : v === 'low';
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, low ? (v === 'low' ? 1 : 1.5) : 2));
+      renderer.setSize(window.innerWidth, window.innerHeight, false);
+    }
+  }
+  for (const k of ['volume', 'replays', 'pip', 'scenes', 'quality', 'time']) applySetting(k, Save.data.settings[k]);
+  const openSettings = () => ui.showSettings(applySetting);
+
+  // ------------------------------------------------------------------ highlights / rewatch
+  const theatre = new Theatre(game, rig, ui);
+  function openHighlights(from) {
+    ui.showHighlights(game.highlights, (list, mode, title) => {
+      ui.hide('highlights');
+      if (from) ui.hide(from);
+      const wasPaused = game.paused;
+      game.paused = true;
+      theatre.play(list, {
+        mode, title,
+        onClose: () => {
+          game.paused = wasPaused;
+          if (from) ui.show(from, true);
+          openHighlights(from);
+        },
+      });
+    });
+  }
+  document.getElementById('hl-btn-pause').onclick = () => openHighlights('pause');
+  document.getElementById('hl-btn-result').onclick = () => openHighlights('result');
+  document.getElementById('th-next').addEventListener('pointerdown', (e) => { e.stopPropagation(); theatre.next(); });
+  document.getElementById('th-close').addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    const cb = theatre.onClose;
+    theatre.onClose = null;
+    theatre.close();
+    if (cb) cb();
+  });
+  document.getElementById('gear-btn').onclick = openSettings;
   const tutorial = new Tutorial(ui);
   game.onEvent = (name, data) => tutorial.onEvent(name, data);
 
@@ -289,7 +340,7 @@ async function boot() {
   document.getElementById('play-btn').onclick = () => { audio.init(); startLevel(Save.nextLevel()); };
   document.getElementById('levels-btn').onclick = () => { audio.init(); ui.showLevels((l) => startLevel(l)); };
   document.getElementById('quick-btn').onclick = () => { audio.init(); ui.show('quick'); };
-  document.getElementById('howto-btn').onclick = () => ui.show('howto', true);
+  document.getElementById('howto-btn').onclick = () => ui.showHowto();
   document.getElementById('locker-btn').onclick = () => {
     audio.init();
     ui.showLocker((kind, action, item) => {
@@ -313,22 +364,34 @@ async function boot() {
     game.paused = true;
     if (!fromVisibility) Platform.gameplayStop();
     ui.showPause(match, {
-      soundOn: audio.enabled,
       onResume: () => { game.paused = false; ui.hide('pause'); Platform.gameplayStart(); },
       onQuit: () => { game.paused = false; ui.hide('pause'); toMenu(); },
-      onSound: () => { audio.setEnabled(!audio.enabled); Save.data.sound = audio.enabled; Save.write(); return audio.enabled; },
+      onSettings: openSettings,
     });
   }
   document.getElementById('pause-btn').addEventListener('click', () => pause());
   input.on('pause', () => {
+    if (!document.getElementById('settings').classList.contains('hidden')) { ui.hide('settings'); return; }
+    if (!document.getElementById('highlights').classList.contains('hidden')) { ui.hide('highlights'); return; }
+    if (theatre.active) return;
     if (game.paused) { game.paused = false; ui.hide('pause'); Platform.gameplayStart(); } else pause();
   });
   document.addEventListener('visibilitychange', () => { if (document.hidden) pause(true); });
-  document.getElementById('skip-replay').addEventListener('click', () => game.endReplay());
-  canvas.addEventListener('pointerdown', () => { if (game.state === 'replay') game.endReplay(); });
+  // replays, reviews and cut-scenes: tap, click or any key skips
+  const cinematic = () => game.state === 'replay' || game.state === 'review' || game.inCutscene;
   window.addEventListener('keydown', (e) => {
-    if (game.state === 'replay' && !e.repeat && e.key !== 'Escape' && e.key.toLowerCase() !== 'p') game.endReplay();
+    if (!theatre.active || e.repeat) return;
+    if (e.key === 'Escape') { e.stopImmediatePropagation(); document.getElementById('th-close').dispatchEvent(new Event('pointerdown')); }
+    else theatre.next();
+  }, true);
+  document.getElementById('skip-replay').addEventListener('click', () => game.skipCinematic());
+  document.getElementById('review-ui').addEventListener('pointerdown', () => game.skipCinematic());
+  canvas.addEventListener('pointerdown', () => { if (cinematic()) game.skipCinematic(); });
+  window.addEventListener('keydown', (e) => {
+    if (cinematic() && !game.paused && !e.repeat && e.key !== 'Escape' && e.key.toLowerCase() !== 'p') game.skipCinematic();
   });
+  // DRS: V (or the button) asks for a review while the prompt is up
+  input.on('review', () => { if (ui.drsAnswer) ui.drsAnswer(true); });
 
   // ------------------------------------------------------------------ ready
   ui.setLoading(1);
@@ -345,7 +408,20 @@ async function boot() {
       rig.debug = { pos: new THREE.Vector3(v[0], v[1], v[2]), look: new THREE.Vector3(v[3], v[4], v[5]), fov: v[6] || 30 };
     }
     if (params.has('noreplay')) game.replaysOn = false;
+    if (params.has('restab')) window.__resTab = +params.get('restab');
+    if (params.has('time')) game.matchTime = params.get('time');
     if (params.has('force')) { game.forceShot = params.get('force'); game.forceAngle = +(params.get('angle') || 0); }
+    if (params.has('deliv')) { const [x, z] = params.get('deliv').split(',').map(Number); game.forceDelivery = { x, z }; }
+    if (params.has('forcereview')) game.forceReview = true;
+    // &tv=runout | runnotout | lbw | edge : set up third-umpire / DRS decisions for a quick check
+    const tv = params.get('tv');
+    if (tv) {
+      game.forceTV = tv;
+      game.forceReview = true;
+      if (tv === 'lbw') game.forceShot = 'leave';
+      if (tv === 'edge') game.forceDelivery = { x: 0.38, z: 4.2 };
+      if (tv === 'runout' || tv === 'runnotout') game.forceDelivery = { x: 0.12, z: 4.6 };
+    }
     if (params.has('cover')) {
       document.body.classList.add('cover-mode');
       const t = document.createElement('div');
@@ -367,6 +443,10 @@ async function boot() {
     if (scr === 'levels') ui.showLevels(() => {});
     if (scr === 'locker') document.getElementById('locker-btn').onclick();
     if (scr === 'menu') ui.showMenu();
+    if (scr === 'settings') { ui.showMenu(); openSettings(); }
+    if (scr === 'howto') { ui.showMenu(); ui.showHowto(); }
+    if (scr === 'toss') quickToss({ team: 0, opp: 1, overs: 2, diff: 'medium' });
+    if (scr === 'drs') setTimeout(() => ui.showDrs('Given OUT!', 'Review it? 2 reviews left', 60, () => {}), 3000);
     if (scr === 'revive') ui.showRevive({ kind: 'wicket', need: 4, adOk: true, adNote: '', canCoins: true, cost: REVIVE_COST }, {});
     if (scr === 'cresult') ui.showChallengeResult({ level: LEVELS[5], won: true, stars: 2, prevBest: 0, text: 'Chased 20 with 3 balls to spare', coins: 98, hasNext: true, rules: starRules(LEVELS[5]) }, {});
     let started = false;
@@ -383,6 +463,9 @@ async function boot() {
     if (started) {
       if (params.has('stats')) game.stats = [];
       if (params.has('trace')) game.trace = [];
+      if (params.has('footlog')) game.footLog = [];
+      if (params.has('batlog')) game.batLog = [];
+      if (params.has('stats')) game.devReviews = [];
       const warp = +(params.get('warp') || 0);
       const until = params.get('until');
       let after = -1;
@@ -428,6 +511,16 @@ async function boot() {
           game.update(1 / 60); stadium.update(1 / 60); rig.update(1 / 60);
         }
       } else if (params.has('var')) game.selectVariation(+params.get('var'));
+      if (game.batLog) {
+        const pre = document.createElement('pre');
+        pre.textContent = 'BATLOG' + JSON.stringify(game.batLog) + 'ENDBAT';
+        document.body.appendChild(pre);
+      }
+      if (game.footLog) {
+        const pre = document.createElement('pre');
+        pre.textContent = 'FOOT' + JSON.stringify(game.footLog) + 'ENDFOOT';
+        document.body.appendChild(pre);
+      }
       if (game.trace) {
         const pre = document.createElement('pre');
         pre.textContent = 'TRACE' + JSON.stringify(game.trace) + 'ENDTRACE';
@@ -439,11 +532,64 @@ async function boot() {
         pre.textContent = `CAMDBG state=${game.state} ball=${f(game.ballPos)} v=${[game.ball.vx, game.ball.vy, game.ball.vz].map((n) => +n.toFixed(1))} cam=${f(rig.pos)} tpos=${f(rig.targetPos)} look=${f(rig.look)} tlook=${f(rig.targetLook)} fov=${rig.fov.toFixed(1)} mode=${rig.mode} pip=${game.pipVisible} ENDCAM`;
         document.body.appendChild(pre);
       }
+      // &posetest={"shR":[x,y,z],...}&postclip=stance : hold the striker in a test pose
+      if (params.has('posetest') && game.striker) {
+        game.striker.h.play(params.get('poseclip') || 'stance', JSON.parse(params.get('poseparams') || '{}'), { force: true, blend: 0, startAt: +(params.get('poset') || 0), speed: 0 });
+        game.striker.h.poseOverride = JSON.parse(params.get('posetest'));
+        game.striker.busy = 99;
+        for (let i = 0; i < 5; i++) { game.striker.h.update(1 / 60); }
+      }
+      // &sheet=clip@t@{params}|clip@t|... : contact sheet of striker poses (rows) from three views (columns)
+      if (params.has('sheet') && game.striker) {
+        const h = game.striker.h, root = h.root;
+        const H = canvas.height, pr = renderer.getPixelRatio(), cw = 400, ch = 300;
+        renderer.setViewport(0, 0, cw, ch); renderer.setScissor(0, 0, cw, ch); renderer.setScissorTest(true);
+        const rows = params.get('sheet').split('|').map((s) => s.split('@'));
+        const out = document.createElement('canvas');
+        out.width = cw * 3; out.height = ch * rows.length;
+        out.style.cssText = 'position:fixed;left:0;top:0;z-index:99999;background:#000';
+        const g = out.getContext('2d');
+        game.striker.busy = 99;
+        const views = (p) => [
+          [p.x + 3.4, 1.15, p.z - 0.1, 36], // square on the off side (coaching view)
+          [p.x + 0.35, 1.35, p.z - 5.2, 30], // from the bowler's end
+          [p.x - 3.4, 1.15, p.z - 0.6, 36], // square on the leg side
+        ];
+        rows.forEach(([clip, t, pj], r) => {
+          h.play(clip, JSON.parse(pj || '{}'), { force: true, blend: 0, startAt: +t || 0, speed: 0 });
+          for (let i = 0; i < 3; i++) h.update(1 / 60);
+          const p = root.position;
+          views(p).forEach(([x, y, z, fov], c) => {
+            camera.position.set(x, y, z); camera.fov = fov; camera.aspect = cw / ch; camera.updateProjectionMatrix();
+            camera.lookAt(p.x + 0.1, 0.85, p.z - 0.15);
+            renderer.render(scene, camera);
+            g.drawImage(canvas, 0, H - ch * pr, cw * pr, ch * pr, c * cw, r * ch, cw, ch);
+          });
+          g.fillStyle = '#fff'; g.font = 'bold 16px sans-serif';
+          g.fillText(`${clip} t=${t} ${pj || ''}`, 8, r * ch + 20);
+        });
+        document.body.appendChild(out);
+        window.__sheetDone = true;
+      }
+      if (params.has('physio') && game.striker) {
+        game.state = 'dead';
+        game.striker.h.play('hurt', {}, { force: true }); game.striker.busy = 9;
+        game.startPhysioScene(() => game.endBallIn(0.3, { runs: 0 }));
+        for (let i = 0; i < +params.get('physio') * 60; i++) { game.update(1 / 60); stadium.update(1 / 60); rig.update(1 / 60); }
+      }
+      // &hlplay=T[&hlmode=player]: play the recorded highlights (or recent balls) for T seconds
+      if (params.has('hlplay')) {
+        const hl = game.highlights, list = hl.keys.length ? hl.keys : hl.recent;
+        game.paused = true;
+        theatre.play(list, { mode: params.get('hlmode') || 'broadcast', title: 'Match highlights' });
+        for (let i = 0; i < +params.get('hlplay') * 60; i++) { theatre.update(1 / 60); rig.update(1 / 60); stadium.update(1 / 60); }
+        if (params.has('hlscreen')) { theatre.close(); ui.showHighlights(hl, () => {}); }
+      }
       if (params.has('freeze')) game.paused = true;
       if (game.stats && match) {
         const pre = document.createElement('pre');
         pre.id = 'stats';
-        pre.textContent = 'STATS' + JSON.stringify({ innings: match.innings.map((i) => ({ runs: i.runs, wkts: i.wkts, balls: i.balls })), balls: game.stats }) + 'ENDSTATS';
+        pre.textContent = 'STATS' + JSON.stringify({ innings: match.innings.map((i) => ({ runs: i.runs, wkts: i.wkts, balls: i.balls })), reviews: game.devReviews, balls: game.stats }) + 'ENDSTATS';
         document.body.appendChild(pre);
       }
     }
@@ -492,7 +638,7 @@ async function boot() {
     return false;
   }
   function renderPip(dt) {
-    const show = game.pipVisible && !rig.debug;
+    const show = game.pipVisible && !rig.debug && game.pipEnabled !== false;
     if (show !== pipOn) {
       pipOn = show;
       pipFrame.classList.toggle('hidden', !show);
@@ -535,8 +681,10 @@ async function boot() {
   }
 
   function frame() {
+    if (window.__sheetDone) return;
     const dt = Math.min(0.05, clock.getDelta());
     game.update(dt);
+    theatre.update(dt);
     stadium.update(dt);
     rig.update(dt);
     game.fireworks.update(dt);

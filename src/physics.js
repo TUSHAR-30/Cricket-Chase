@@ -8,6 +8,8 @@ export function makeBall() {
     x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
     swing: 0,          // lateral acceleration in the air (delivery only, before bounce)
     spin: 0,           // lateral velocity change on first bounce (delivery only)
+    seam: 0,           // extra sideways jag off the seam on first bounce
+    bounceK: 1,        // pitch variability: >1 kicks up, <1 keeps low
     delivery: false,
     bounces: 0,
     rolling: false,
@@ -38,7 +40,8 @@ export function stepBall(b, dt, onBounce) {
         b.vy = -b.vy * e;
         b.vx *= f; b.vz *= f;
         if (b.delivery && b.bounces === 0) {
-          b.vx += b.spin;
+          b.vx += b.spin + (b.seam || 0);
+          b.vy *= b.bounceK || 1;
           b.firstBounce = { x: b.x, z: b.z };
         }
         b.bounces++;

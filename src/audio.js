@@ -11,7 +11,13 @@ export class Audio {
     window.addEventListener('keydown', resume);
   }
 
-  get gainTarget() { return this.enabled && !this.forceMuted ? 0.8 : 0; }
+  get gainTarget() { return this.enabled && !this.forceMuted ? 0.8 * (this.volume ?? 1) : 0; }
+
+  /** 0..1 master volume from the settings menu */
+  setVolume(v) {
+    this.volume = v;
+    if (this.master) this.master.gain.setTargetAtTime(this.gainTarget, this.ctx.currentTime, 0.05);
+  }
 
   setForceMuted(m) {
     this.forceMuted = m;

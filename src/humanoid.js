@@ -18,6 +18,17 @@ const G = {
 };
 
 const _foot = new THREE.Vector3();
+// bat-local points: the top hand's grip and the middle of the hitting area (front face)
+const TOP_GRIP = new THREE.Vector3(0, 0.005, 0);
+const SWEET = new THREE.Vector3(0, -0.56, 0.025);
+const POLE = new THREE.Vector3(0.45, -1, 0.55).normalize();
+const TWO_HANDED = new Set(['stance', 'stanceLift', 'drive', 'pull', 'cut', 'defend', 'leave', 'sweep', 'upperCut', 'scoop', 'flick', 'coverDrive']);
+const _T = new THREE.Vector3(), _D = new THREE.Vector3(), _W = new THREE.Vector3(), _U = new THREE.Vector3();
+const _E = new THREE.Vector3(), _F = new THREE.Vector3(), _X = new THREE.Vector3(), _Y = new THREE.Vector3();
+const _Z = new THREE.Vector3(), _P = new THREE.Vector3(), _S2 = new THREE.Vector3(), _M = new THREE.Matrix4();
+const _PL = new THREE.Vector3(), _PR = new THREE.Vector3();
+const _Q1 = new THREE.Quaternion(), _Q2 = new THREE.Quaternion(), _QB = new THREE.Quaternion(), _QH = new THREE.Quaternion();
+const _QI = new THREE.Quaternion();
 // heel and toe of the shoe sole, in knee-joint space
 const SOLE_Y = -0.473, SOLE_Z = [-0.085, 0.175];
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _c = new THREE.Color();
@@ -113,23 +124,22 @@ const TORSO_PTS = torsoProfile();
 const STAND = { shL: [0, 0, 0.1], shR: [0, 0, -0.1], elL: [-0.15, 0, 0], elR: [-0.15, 0, 0] };
 const STANCES = [
   { // classic side-on
-    hy: -0.07, spine: [0.32, 0, 0], neck: [-0.2, 1.2, 0],
-    hipL: [-0.2, 0, 0.16], knL: [0.38, 0, 0], hipR: [-0.2, 0, -0.14], knR: [0.38, 0, 0],
+    hy: -0.1, spine: [0.4, 0, 0], neck: [-0.32, 1.2, 0],
+    hipL: [-0.32, 0, 0.24], knL: [0.58, 0, 0], hipR: [-0.32, 0, -0.22], knR: [0.58, 0, 0],
     shL: [-0.55, 0, -0.42], elL: [-0.35, 0, 0], shR: [-0.5, 0, 0.32], elR: [-0.3, 0, 0],
   },
   { // open chest
-    hy: -0.06, spine: [0.28, 0.35, 0], neck: [-0.18, 0.9, 0],
-    hipL: [-0.15, 0.25, 0.3], knL: [0.32, 0, 0], hipR: [-0.2, 0, -0.12], knR: [0.35, 0, 0],
+    hy: -0.09, spine: [0.36, 0.35, 0], neck: [-0.28, 0.9, 0],
+    hipL: [-0.28, 0.3, 0.3], knL: [0.52, 0, 0], hipR: [-0.3, 0, -0.2], knR: [0.55, 0, 0],
     shL: [-0.55, 0, -0.45], elL: [-0.35, 0, 0], shR: [-0.48, 0, 0.3], elR: [-0.3, 0, 0],
   },
   { // low crouch
-    hy: -0.13, spine: [0.45, 0, 0], neck: [-0.38, 1.2, 0],
-    hipL: [-0.42, 0, 0.2], knL: [0.7, 0, 0], hipR: [-0.42, 0, -0.18], knR: [0.7, 0, 0],
+    hy: -0.15, spine: [0.48, 0, 0], neck: [-0.42, 1.2, 0],
+    hipL: [-0.48, 0, 0.26], knL: [0.85, 0, 0], hipR: [-0.48, 0, -0.24], knR: [0.85, 0, 0],
     shL: [-0.6, 0, -0.42], elL: [-0.35, 0, 0], shR: [-0.55, 0, 0.32], elR: [-0.3, 0, 0],
   },
 ];
 const STANCE = STANCES[0];
-const liftOf = (st) => ({ ...st, shL: [-0.35, 0, -1.25], shR: [-0.3, 0, -1.1], elL: [-0.45, 0, 0], elR: [-0.5, 0, 0] });
 const READY = {
   hy: -0.12, spine: [0.42, 0, 0], neck: [-0.35, 0, 0],
   hipL: [-0.45, 0, 0.16], knL: [0.6, 0, 0], hipR: [-0.45, 0, -0.16], knR: [0.6, 0, 0],
@@ -148,8 +158,20 @@ function lerpPose(a, b, t) {
     out[j] = [pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t, pa[2] + (pb[2] - pa[2]) * t];
   }
   out.hy = (a.hy || 0) + ((b.hy || 0) - (a.hy || 0)) * t;
+  if (a.bat && b.bat) {
+    out.bat = {};
+    for (const k of BAT_KEYS) {
+      const pa = a.bat[k] || BAT_DEF[k], pb = b.bat[k] || BAT_DEF[k];
+      out.bat[k] = [pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t, pa[2] + (pb[2] - pa[2]) * t];
+    }
+  } else out.bat = b.bat || null;
   return out;
 }
+const ARM_JOINTS = ['shL', 'elL', 'shR', 'elR'];
+// bat-led pose keys (root frame): s sweet spot, d blade direction (handle -> toe), f face normal,
+// pl / pr elbow pole for the top / bottom arm
+const BAT_KEYS = ['s', 'd', 'f', 'pl', 'pr'];
+const BAT_DEF = { pl: [0.45, -1, 0.55], pr: [-0.4, -1, 0.15] };
 
 function keyframes(keys) {
   return (t) => {
@@ -164,43 +186,151 @@ function keyframes(keys) {
 
 const merge = (...ps) => Object.assign({}, ...ps);
 
-function driveClip({ yaw = 0, finish = 2.3, style = 0 }) {
+// ---------------------------------------------------------------- batting (bat-led poses)
+// Batting poses say where the BAT is, in the batter's root frame (+x towards the bowler, +z the off
+// side the chest faces in the stance, +y up): s = sweet spot, d = blade direction (handle -> toe),
+// f = face normal, pl / pr = which way the top / bottom elbow points. Humanoid.applyBat turns the
+// bottom hand's wrist and reaches both arms to it, so the swing follows the bat path, not arm angles.
+// Coaching cues used: grip with both Vs between splice and outside edge, hands together; bat grounded
+// by the back toe in the stance; backlift towards second slip with an open face; front-foot drives
+// stride to the pitch with the knee bent, head over it and a high front elbow; back-foot pull pivots on
+// the back foot, chest opening, arms extending, wrists rolling over; the cut goes back and across,
+// stays over the ball and rolls the wrists after impact.
+const nrm = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+/** bat from the top-hand point p (top of the grip): sweet spot = p + 0.56 d + 0.025 f */
+function BAT(p, d, f, pl = [0.5, -1, 0.6], pr = [-0.3, -1, 0.3]) {
+  d = nrm(d); f = nrm(f);
+  return { s: [p[0] + 0.56 * d[0] + 0.025 * f[0], p[1] + 0.56 * d[1] + 0.025 * f[1], p[2] + 0.56 * d[2] + 0.025 * f[2]], d, f, pl, pr };
+}
+/** bat given by its sweet spot */
+const BATS = (s, d, f, pl, pr) => ({ s, d: nrm(d), f: nrm(f), pl, pr });
+// face aimed along shot angle a (0 straight back down the ground, + off side), tipped by `down`
+const faceTo = (a, down = 0) => [Math.cos(a), -down, Math.sin(a)];
+// a flat (horizontal) blade whose face looks along a: hands on the near side, toe out
+const flatBlade = (a, droop = 0.08) => [-Math.sin(a), -droop, Math.cos(a)];
+
+// stance: bat grounded behind the back toe, hands resting by the front thigh, face to the bowler
+const STANCE_BAT = BAT([0.06, 0.79, 0.27], [-0.24, -0.97, -0.03], [1, 0, 0.3], [0.5, -1, 0.7], [-0.2, -1, 0.4]);
+// trigger as the bowler delivers: hands by the back hip, bat lifted towards second slip, face open
+const LIFT_BAT = BAT([-0.06, 1.02, 0.28], [-0.62, 0.72, 0.22], [0.35, 0.25, 1], [0.6, -1, 0.5], [-0.6, -1, 0]);
+// top of the backlift: hands up by the back shoulder
+const TOP_BAT = BAT([-0.1, 1.3, 0.24], [-0.32, 0.92, -0.05], [0.3, 0.1, 1], [0.9, -0.5, 0.4], [-0.6, -1, -0.1]);
+
+for (const st of STANCES) st.bat = STANCE_BAT;
+const liftOf = (st) => ({ ...st, bat: LIFT_BAT, shL: [-0.6, 0, -0.9], shR: [-0.567, -0.989, 0.091], elL: [-1.2, 0, 0], elR: [-2.044, 0, 0] });
+
+// ---- footwork
+// front-foot stride: front leg turned to the bowler, knee bent over the foot; back leg trailing
+const FRONT_STRIDE = { hy: -0.2, hips: [0, 0.22, 0], hipL: [-0.9, 1.05, 0.08], knL: [1.0, 0, 0], hipR: [0.12, 0.1, -0.45], knR: [0.35, 0, 0] };
+const COVER_STRIDE = { hy: -0.24, hips: [0, 0.3, 0], hipL: [-1.0, 0.75, 0.12], knL: [1.05, 0, 0], hipR: [0.15, 0.15, -0.5], knR: [0.4, 0, 0] };
+// finish of a drive: weight through, back knee dropping towards the front
+const DRIVE_THROUGH = { hy: -0.22, hipL: [-0.85, 1.05, 0.08], knL: [0.85, 0, 0], hipR: [0.35, 0.5, -0.4], knR: [0.85, 0, 0] };
+// back and across, onto the back foot (cut / back-foot shots); weight over the ball
+const BACK_ACROSS = { hy: -0.16, hips: [0, -0.05, 0], hipL: [-0.3, 0.2, 0.26], knL: [0.55, 0, 0], hipR: [-0.6, -0.3, -0.16], knR: [0.85, 0, 0] };
+// pull: pivot on the back foot, hips open to the bowler, front leg coming off the ground
+const PULL_PIVOT = { hy: -0.14, hips: [0, 0.85, 0], hipL: [-0.8, 0.3, 0.4], knL: [1.15, 0, 0], hipR: [-0.35, -0.55, -0.14], knR: [0.6, 0, 0] };
+const PULL_FINISH = { hy: -0.1, hips: [0, 1.35, 0], hipL: [-0.5, 0.5, 0.35], knL: [0.8, 0, 0], hipR: [-0.25, -0.9, -0.12], knR: [0.5, 0, 0] };
+// sweep: front knee bent over the line, back knee down on the turf
+const SWEEP_FEET = { hy: -0.42, hips: [0, 0.35, 0], hipL: [-1.25, 0.9, 0.2], knL: [1.55, 0, 0], hipR: [0.3, 0.2, -0.3], knR: [1.95, 0, 0] };
+const SCOOP_FEET = { hy: -0.3, hips: [0, 0.55, 0], hipL: [-0.95, 0.6, 0.25], knL: [1.25, 0, 0], hipR: [-0.2, -0.3, -0.2], knR: [1.1, 0, 0] };
+
+/** contact-pose correction found by Humanoid.aimShot: hand height (up < 0 raises), crouch dh, lean */
+const aimed = (pose, aim) => {
+  if (!aim) return pose;
+  const sp = pose.spine || [0, 0, 0];
+  const out = merge(pose, { spine: [sp[0] + (aim.lean || 0), sp[1], sp[2]], hy: (pose.hy || 0) + aim.dh });
+  if (pose.bat) {
+    const s = pose.bat.s;
+    const sy = s[1] - aim.up * 0.6 + aim.dh;
+    out.bat = { ...pose.bat, s: [s[0], sy, s[2]] };
+  } else {
+    out.shL = [pose.shL[0] + aim.up, pose.shL[1], pose.shL[2]];
+    out.shR = [pose.shR[0] + aim.up, pose.shR[1], pose.shR[2]];
+  }
+  return out;
+};
+
+/**
+ * Vertical-bat front-foot shot (drives, flick). a = shot angle; the face is turned towards it.
+ * finish: 'high' (straight / cover drive: hands over the front shoulder), 'wrap' (flick: wrists
+ * rolled, bat round the front hip).
+ */
+function driveClip({ a = 0, style = 0, aim = null, stride = FRONT_STRIDE, finish = 'high', loft = false }) {
   const st = STANCES[style] || STANCE;
-  const stride = { hipL: [-0.35, 0, 0.42], knL: [0.45, 0, 0], hipR: [-0.05, 0, -0.18], knR: [0.3, 0, 0], hy: -0.12 };
-  const end = merge(st, stride, { shL: [-0.3, 0, finish], shR: [-0.3, 0, finish - 0.1], elL: [-0.6, 0, 0], elR: [-0.4, 0, 0], spine: [0.25, yaw * 1.2, -0.35], neck: [-0.2, 1.0, 0] });
-  return keyframes([
-    [0, liftOf(st)],
-    [0.11, merge(st, { shL: [-0.25, 0, -2.2], shR: [-0.25, 0, -2.05], elL: [-0.5, 0, 0], elR: [-0.6, 0, 0], spine: [0.28, yaw * 0.3, 0.1], hy: -0.08 })],
-    [0.2, merge(st, stride, { shL: [-0.4, 0, -0.05], shR: [-0.35, 0, 0.05], elL: [-0.1, 0, 0], elR: [-0.1, 0, 0], spine: [0.38, yaw, -0.25] })],
-    [0.4, end],
-    [0.85, merge(end, { shL: [-0.3, 0, finish - 0.25], shR: [-0.3, 0, finish - 0.35] })],
-  ]);
+  const av = clamp(a, -1.2, 1.2);
+  const torso = { spine: [0.36, 0.1 + av * 0.25, -0.32], neck: [-0.35, 0.95 - av * 0.2, 0] };
+  const top = merge(st, { hy: -0.1, hipL: [-0.4, 0.8, 0.12], knL: [0.5, 0, 0], spine: [0.38, -0.05, -0.08], neck: [-0.3, 1.1, 0], bat: TOP_BAT });
+  // contact under the eyes, just ahead of the front pad; handle ahead of the blade (keeps it down)
+  const lean = loft ? 0.05 : 0.2;
+  const contact = merge(st, stride, torso, { bat: BATS([0.6, 0.36, 0.3 + av * 0.12], [-lean, -1, 0], faceTo(av * 0.9), [1, 0.45, 0.25], [-0.25, -1, 0.45]) });
+  const end = finish === 'wrap'
+    ? merge(st, stride, { spine: [0.3, 0.5, -0.2], neck: [-0.25, 0.4, 0], hips: [0, 0.6, 0],
+      bat: BAT([0.38, 1.12, -0.12], [-0.55, 0.15, -0.8], [0.1, 1, 0], [0.6, -0.3, -0.6], [-0.2, -1, -0.3]) })
+    : merge(st, DRIVE_THROUGH, { hips: [0, 0.45 + av * 0.3, 0], spine: [0.2, 0.35 + av * 0.35, -0.12], neck: [-0.2, 0.7 - av * 0.3, 0],
+      bat: BAT([0.3 + av * 0.05, loft ? 1.75 : 1.6, 0.18 - av * 0.05], [-0.45, 0.62, -0.62 - av * 0.2], [0.2, -0.3, -1], [0.9, 0.6, 0.1], [0.1, -1, 0.3]) });
+  const hold = merge(end, { bat: { ...end.bat, s: [end.bat.s[0] - 0.03, end.bat.s[1] - 0.04, end.bat.s[2]] } });
+  return keyframes([[0, liftOf(st)], [0.11, top], [0.2, aimed(contact, aim)], [0.4, end], [0.85, hold]]);
 }
 
-function horizClip({ from, contact, to, armUp = -1.45, back = false, style = 0 }) {
+/**
+ * Horizontal-bat shots. kind: pull (back foot, pivot, roll over), cut (back and across, hit down,
+ * roll wrists), upperCut (open face, guide it up over the slips), sweep (down on one knee), scoop.
+ */
+function horizClip({ kind, a = 0, high = false, style = 0, aim = null }) {
   const st = STANCES[style] || STANCE;
-  const feet = back
-    ? { hipL: [-0.15, 0, 0.1], knL: [0.25, 0, 0], hipR: [0.1, 0, -0.35], knR: [0.3, 0, 0], hy: -0.06 }
-    : { hipL: [-0.3, 0, 0.35], knL: [0.4, 0, 0], hipR: [-0.05, 0, -0.15], knR: [0.3, 0, 0], hy: -0.1 };
-  const arms = (y) => ({ shL: [armUp, 0, -0.35], shR: [armUp, 0, 0.3], elL: [-0.25, 0, 0], elR: [-0.2, 0, 0], spine: [0.15, y, 0], neck: [-0.1, 1.2 - y * 0.6, 0] });
-  return keyframes([
-    [0, liftOf(st)],
-    [0.12, merge(st, feet, arms(from))],
-    [0.2, merge(st, feet, arms(contact))],
-    [0.38, merge(st, feet, arms(to))],
-    [0.85, merge(st, feet, arms(to * 0.95))],
-  ]);
+  let feet, from, contact, to, torso, toTorso;
+  if (kind === 'pull') {
+    const av = clamp(a, -2.4, -0.6) * 0.55, y = high ? 1.4 : 1.05;
+    feet = PULL_PIVOT;
+    torso = { spine: [0.12, 0.35, 0.06], neck: [-0.15, 0.25, 0] };
+    from = merge(st, BACK_ACROSS, { spine: [0.25, 0, 0], neck: [-0.25, 1.1, 0], bat: BAT([-0.12, 1.5, 0.2], [-0.25, 0.95, 0.25], [0.2, 0.1, 1], [0.8, -0.4, 0.5], [-0.7, -0.7, 0]) });
+    contact = merge(st, feet, torso, { bat: BATS([0.55, y, 0.38], flatBlade(av, 0.12), faceTo(av, 0.25), [0.3, -1, -0.2], [-0.5, -1, -0.3]) });
+    // over the front shoulder, wrists rolled
+    to = merge(st, PULL_FINISH, { spine: [0.08, 0.55, 0.1], neck: [-0.1, -0.1, 0], bat: BAT([0.05, high ? 1.55 : 1.4, -0.3], [-0.75, 0.35, 0.55], [0, 1, 0.2], [0.2, -1, -0.7], [-0.3, -1, -0.6]) });
+  } else if (kind === 'cut' || kind === 'upperCut') {
+    const up = kind === 'upperCut';
+    const av = clamp(a, 0.6, 2.4) * 0.85, y = up ? 1.3 : high ? 1.15 : 0.78;
+    feet = BACK_ACROSS;
+    torso = { spine: [up ? 0.2 : 0.48, -0.15, up ? 0.15 : 0.02], neck: [-0.35, 1.1, 0] };
+    from = merge(st, feet, { spine: [0.3, 0.1, 0], neck: [-0.3, 1.15, 0], bat: BAT([0.0, 1.62, 0.25], [-0.3, 0.9, 0.3], [0.1, 0.2, 1], [0.8, -0.3, 0.6], [-0.6, -0.8, 0.2]) });
+    contact = merge(st, feet, torso, { bat: up
+      ? BATS([0.25, y, 0.78], [-0.92, 0.3, 0.25], [0.25, 0.6, 0.75], [0.4, -1, 0.6], [-0.3, -1, 0.5])
+      : BATS([0.32, y, 0.72], flatBlade(av, 0.4), faceTo(av, 0.35), [0.5, -1, 0.6], [-0.2, -1, 0.5]) });
+    to = merge(st, feet, { spine: [up ? 0.12 : 0.35, -0.3, 0.05], neck: [-0.3, 1.2, 0], bat: up
+      ? BAT([-0.05, 1.7, 0.42], [-0.5, 0.82, 0.25], [0.1, 0.3, 1], [0.6, -0.6, 0.7], [-0.6, -0.8, 0.2])
+      : BAT([0.18, 1.15, 0.5], [-0.5, -0.35, -0.8], [0.1, -1, 0.1], [0.5, -1, 0.5], [-0.3, -1, 0.3]) });
+  } else if (kind === 'sweep') {
+    const av = clamp(a, -2.6, -0.6) * 0.5;
+    feet = SWEEP_FEET;
+    torso = { spine: [0.62, 0.25, -0.15], neck: [-0.55, 0.75, 0] };
+    from = merge(st, feet, torso, { bat: BAT([-0.02, 1.0, 0.38], [-0.3, 0.85, 0.45], [0.2, 0, 1], [0.7, -0.6, 0.6], [-0.5, -1, 0.3]) });
+    contact = merge(st, feet, torso, { bat: BATS([0.62, 0.24, 0.26], flatBlade(av, 0.3), faceTo(av, 0.2), [0.5, -1, 0.3], [-0.2, -1, 0.4]) });
+    to = merge(st, feet, { spine: [0.55, 0.5, -0.1], neck: [-0.5, 0.3, 0], bat: BAT([0.3, 0.68, -0.32], [-0.55, 0.15, -0.8], [0, 1, -0.2], [0.4, -1, -0.5], [-0.2, -1, -0.4]) });
+  } else { // scoop
+    feet = SCOOP_FEET;
+    torso = { spine: [0.6, 0.2, -0.2], neck: [-0.5, 0.8, 0] };
+    from = merge(st, feet, torso, { bat: BAT([0.12, 0.82, 0.3], [-0.2, -0.95, 0.05], [1, 0, 0.2], [0.8, -0.6, 0.4], [-0.3, -1, 0.4]) });
+    contact = merge(st, feet, torso, { bat: BATS([0.6, 0.38, 0.22], [0.85, -0.5, 0.05], [-0.45, 0.9, 0], [0.8, -0.6, 0.4], [-0.2, -1, 0.4]) });
+    to = merge(st, feet, { spine: [0.45, 0.2, -0.1], neck: [-0.2, 0.9, 0], bat: BAT([0.12, 1.2, 0.2], [-0.75, 0.62, -0.1], [-0.2, 0.3, -1], [0.6, -0.8, 0.3], [-0.4, -1, 0.2]) });
+  }
+  const hold = merge(to, { bat: { ...to.bat, s: [to.bat.s[0], to.bat.s[1] - 0.03, to.bat.s[2]] } });
+  return keyframes([[0, liftOf(st)], [0.12, from], [0.2, aimed(contact, aim)], [0.38, to], [0.85, hold]]);
 }
 
-function defendClip({ style = 0 }) {
+/** forward defence: big stride to the pitch, head over the ball, bat angled down with soft hands */
+function defendClip({ style = 0, aim = null }) {
   const st = STANCES[style] || STANCE;
-  const block = merge(st, { hipL: [-0.4, 0, 0.45], knL: [0.55, 0, 0], hipR: [-0.05, 0, -0.18], hy: -0.14, spine: [0.45, 0, -0.3], shL: [-0.5, 0, 0.25], shR: [-0.45, 0, 0.3], elL: [-0.2, 0, 0], elR: [-0.1, 0, 0] });
-  return keyframes([[0, liftOf(st)], [0.1, merge(st, { shL: [-0.3, 0, -0.9], shR: [-0.3, 0, -0.8], hy: -0.08 })], [0.2, block], [0.8, block]]);
+  const block = aimed(merge(st, FRONT_STRIDE, { hy: -0.22, spine: [0.48, 0.05, -0.38], neck: [-0.45, 0.95, 0],
+    bat: BATS([0.46, 0.3, 0.3], [-0.38, -0.92, 0], [1, -0.3, 0.1], [1, 0.5, 0.25], [-0.3, -1, 0.45]) }), aim);
+  const top = merge(st, { hy: -0.1, bat: BAT([-0.06, 1.12, 0.26], [-0.4, 0.88, 0.1], [0.4, 0.1, 1], [0.8, -0.6, 0.5], [-0.6, -1, 0]) });
+  return keyframes([[0, liftOf(st)], [0.1, top], [0.2, block], [0.8, block]]);
 }
 
+/** leave: front pad across, hands and bat lifted high out of the line */
 function leaveClip({ style = 0 }) {
   const st = STANCES[style] || STANCE;
-  const up = merge(st, { shL: [-0.2, 0, -2.6], shR: [-0.2, 0, -2.5], elL: [-0.8, 0, 0], elR: [-0.8, 0, 0], spine: [0.15, -0.2, 0] });
+  const up = merge(st, { hy: -0.12, hipL: [-0.45, 0.65, 0.12], knL: [0.55, 0, 0], spine: [0.28, -0.15, -0.1], neck: [-0.25, 1.2, 0],
+    bat: BAT([-0.02, 1.78, 0.18], [-0.35, 0.9, -0.25], [0.3, 0, 1], [0.7, 0.3, 0.6], [-0.5, -0.2, 0.6]) });
   return keyframes([[0, liftOf(st)], [0.2, up], [0.9, up]]);
 }
 
@@ -212,8 +342,8 @@ function stanceFn({ style = 0 }) {
     const ph = t % 1.9;
     if (ph < 0.35) {
       const k = Math.sin((ph / 0.35) * Math.PI);
-      p.shL = [st.shL[0], 0, st.shL[2] - 0.3 * k];
-      p.shR = [st.shR[0], 0, st.shR[2] - 0.3 * k];
+      const s = st.bat.s;
+      p.bat = { ...st.bat, s: [s[0] + 0.02 * k, s[1] + 0.07 * k, s[2]] };
     }
     return p;
   };
@@ -406,6 +536,15 @@ function spinRunPose(phase, speed, style) {
 const umpireOut = { shR: [-3.05, 0, 0.1], elR: [0, 0, 0], shL: [0, 0, 0.1], elL: [-0.15, 0, 0] };
 const umpireSix = { shR: [-3.0, 0, -0.15], shL: [-3.0, 0, 0.15], elL: [0, 0, 0], elR: [0, 0, 0] };
 const umpireFour = (t) => ({ shR: [-0.3 + Math.sin(t * 9) * 0.45, 0, -1.45], elR: [0, 0, 0], shL: [0, 0, 0.1], elL: [-0.15, 0, 0] });
+// referral to the third umpire: both index fingers draw a TV screen in the air
+// drawn once, deliberately (2 s), then the hands stay together at the bottom of the "screen"
+const umpireTV = (t) => {
+  const k = Math.min(1, t / 2.0) * 0.999;
+  // corners: top-left, top-right, bottom-right, bottom-left (hands mirror each other)
+  const w = k < 0.25 ? k / 0.25 : k < 0.5 ? 1 : k < 0.75 ? 1 - (k - 0.5) / 0.25 : 0;
+  const h = k < 0.25 ? 0 : k < 0.5 ? (k - 0.25) / 0.25 : k < 0.75 ? 1 : 1 - (k - 0.75) / 0.25;
+  return { shL: [-1.45 + h * 0.45, 0, -0.15 + w * 0.55], shR: [-1.45 + h * 0.45, 0, 0.15 - w * 0.55], elL: [-0.35, 0, 0], elR: [-0.35, 0, 0], neck: [0.1, 0, 0] };
+};
 const umpireWide = { shR: [0, 0, -1.55], shL: [0, 0, 1.55], elL: [0, 0, 0], elR: [0, 0, 0] };
 
 /** clip registry: name -> (params) => { fn(t), dur, loop } */
@@ -417,8 +556,18 @@ const CLIPS = {
   keep: () => ({ fn: () => KEEP, dur: 1, loop: true }),
   keepRise: () => ({ fn: keyframes([[0, KEEP], [0.25, CATCH]]), dur: 0.25 }),
   drive: (p) => ({ fn: driveClip(p), dur: 0.85 }),
-  pull: (p) => ({ fn: horizClip({ from: -0.6, contact: 1.4, to: 2.7, armUp: p.high ? -1.85 : -1.45, back: true, style: p.style }), dur: 0.85 }),
-  cut: (p) => ({ fn: horizClip({ from: 2.4, contact: 1.0, to: -0.3, armUp: p.high ? -1.6 : -1.3, back: true, style: p.style }), dur: 0.85 }),
+  // down on one knee, bat swept flat across the line to leg
+  sweep: (p) => ({ fn: horizClip({ ...p, kind: 'sweep' }), dur: 0.9 }),
+  // short and wide: bat angled up to run the ball over the slips
+  upperCut: (p) => ({ fn: horizClip({ ...p, kind: 'upperCut' }), dur: 0.85 }),
+  // full ball: crouch and flip it over the keeper
+  scoop: (p) => ({ fn: horizClip({ ...p, kind: 'scoop' }), dur: 0.85 }),
+  // wristy whip off the pads through midwicket
+  flick: (p) => ({ fn: driveClip({ ...p, finish: 'wrap' }), dur: 0.8 }),
+  // big front stride and a high finish through the covers
+  coverDrive: (p) => ({ fn: driveClip({ ...p, stride: COVER_STRIDE }), dur: 0.9 }),
+  pull: (p) => ({ fn: horizClip({ ...p, kind: 'pull' }), dur: 0.85 }),
+  cut: (p) => ({ fn: horizClip({ ...p, kind: 'cut' }), dur: 0.85 }),
   defend: (p) => ({ fn: defendClip(p), dur: 0.8 }),
   leave: (p) => ({ fn: leaveClip(p), dur: 0.9 }),
   bowl: (p) => ({ fn: fastBowlClip(p), dur: 0.95 }),
@@ -447,6 +596,14 @@ const CLIPS = {
   umpSix: () => ({ fn: () => umpireSix, dur: 1, loop: true }),
   umpFour: () => ({ fn: umpireFour, dur: Math.PI * 2, loop: true }),
   umpWide: () => ({ fn: () => umpireWide, dur: 1, loop: true }),
+  umpTV: () => ({ fn: umpireTV, dur: 2.0 }),
+  // struck by the ball: doubled over, a glove at the helmet
+  hurt: () => ({ fn: (t) => ({ hy: -0.12, spine: [0.55 + Math.sin(t * 2) * 0.05, 0, 0], neck: [0.35, 0, 0], shL: [-2.3, 0, -0.35], elL: [-2.1, 0, 0], shR: [-0.3, 0, -0.15], elR: [-0.4, 0, 0], hipL: [-0.4, 0, 0.1], knL: [0.6, 0, 0], hipR: [-0.35, 0, -0.1], knR: [0.55, 0, 0] }), dur: Math.PI, loop: true }),
+  // physio checking a player: leaning in, hands up at head height
+  check: () => ({ fn: (t) => ({ hy: -0.05, spine: [0.3, 0, 0], neck: [-0.25, 0, 0], shL: [-1.6 + Math.sin(t * 3) * 0.08, 0, -0.25], elL: [-0.9, 0, 0], shR: [-1.6, 0, 0.25], elR: [-0.9, 0, 0], hipL: [-0.25, 0, 0.08], knL: [0.3, 0, 0], hipR: [-0.25, 0, -0.08], knR: [0.3, 0, 0] }), dur: Math.PI * 2, loop: true }),
+  // walking off: head bowed, bat under the arm
+  walkOff: () => ({ fn: null, run: true, carry: true, arms: null, spin: null, dur: 1, loop: true }),
+  shakeHead: () => ({ fn: (t) => ({ neck: [0, Math.sin(t * 9) * 0.35, 0], shL: [0, 0, 0.1], shR: [0, 0, -0.1] }), dur: 1.2, loop: true }),
 };
 
 export class Humanoid {
@@ -482,6 +639,9 @@ export class Humanoid {
       const el = g('el' + side, sh, 0, -0.29, 0);
       g('hand' + side, el, 0, -0.27, 0);
       const hip = g('hip' + side, hips, sx * 0.1, -0.05, 0);
+      // yaw first: a leg turned towards the bowler then flexes (and its knee bends) that way.
+      // Identical to the default order whenever the yaw is zero.
+      hip.rotation.order = 'YXZ';
       g('kn' + side, hip, 0, -0.44, 0);
     }
 
@@ -510,13 +670,25 @@ export class Humanoid {
     // ---- head
     const hy = 0.14;
     add('neck', piece(G.cyl(0.045, 0.052, 0.12, 10), skin, [0, 0.03, 0]));
-    add('neck', piece(G.ball(0.108, 16, 12), skin, [0, hy, 0], [0, 0, 0], [0.92, 1.06, 1]));
-    add('neck', piece(G.ball(0.024, 8, 6), skin, [0.1, hy - 0.005, -0.005]));
-    add('neck', piece(G.ball(0.024, 8, 6), skin, [-0.1, hy - 0.005, -0.005]));
-    add('neck', piece(G.box(0.022, 0.036, 0.028), skinDark, [0, hy - 0.01, 0.105]));
-    add('neck', piece(G.ball(0.012, 6, 4), '#141414', [0.035, hy + 0.018, 0.093]));
-    add('neck', piece(G.ball(0.012, 6, 4), '#141414', [-0.035, hy + 0.018, 0.093]));
-    add('neck', piece(G.box(0.05, 0.008, 0.01), '#5a2b25', [0, hy - 0.048, 0.098]));
+    // skull, then a narrower jaw and chin so the head isn't a plain ball
+    add('neck', piece(G.ball(0.108, 16, 12), skin, [0, hy + 0.008, -0.004], [0, 0, 0], [0.9, 1.0, 0.98]));
+    add('neck', piece(G.ball(0.09, 14, 10), skin, [0, hy - 0.036, 0.016], [0, 0, 0], [0.86, 0.78, 0.92]));
+    add('neck', piece(G.ball(0.03, 10, 8), skin, [0, hy - 0.086, 0.06], [0, 0, 0], [1.2, 0.8, 0.9]));
+    // ears
+    add('neck', piece(G.ball(0.024, 8, 6), skin, [0.099, hy - 0.002, -0.006], [0, 0, 0], [0.55, 1.15, 0.9]));
+    add('neck', piece(G.ball(0.024, 8, 6), skin, [-0.099, hy - 0.002, -0.006], [0, 0, 0], [0.55, 1.15, 0.9]));
+    // eyes: whites, dark irises, and brows
+    for (const sx of [1, -1]) {
+      add('neck', piece(G.ball(0.0145, 10, 8), '#f3efe6', [sx * 0.036, hy + 0.017, 0.09], [0, 0, 0], [1.1, 0.68, 0.5]));
+      add('neck', piece(G.ball(0.0085, 8, 6), '#2a1a10', [sx * 0.035, hy + 0.017, 0.0965]));
+      add('neck', piece(G.box(0.036, 0.008, 0.012), hairC, [sx * 0.037, hy + 0.041, 0.096], [0.15, 0, sx * -0.12]));
+    }
+    // nose: bridge and tip
+    add('neck', piece(G.box(0.02, 0.042, 0.022), skin, [0, hy + 0.0, 0.1], [-0.28, 0, 0]));
+    add('neck', piece(G.ball(0.014, 8, 6), skinDark, [0, hy - 0.02, 0.112], [0, 0, 0], [1.25, 0.8, 1]));
+    // lips
+    add('neck', piece(G.box(0.042, 0.008, 0.012), '#7e4136', [0, hy - 0.044, 0.097]));
+    add('neck', piece(G.box(0.036, 0.01, 0.012), '#9a5547', [0, hy - 0.053, 0.094]));
     if (look.beard) add('neck', piece(G.ball(0.1, 12, 8), hairC, [0, hy - 0.045, 0.012], [0, 0, 0], [0.98, 0.62, 0.92]));
     if (look.shades && o.head !== 'helmet') add('neck', piece(G.box(0.17, 0.034, 0.02), '#0c0c10', [0, hy + 0.018, 0.103]));
 
@@ -613,6 +785,7 @@ export class Humanoid {
       for (const p of batParts) p.dispose();
       bat.castShadow = true;
       bat.rotation.x = 0.35;
+      bat.position.y = 0.1; // bottom hand lower on the handle, room for the top hand above it
       J.handR.add(bat);
       this.bat = bat;
       this.meshes.push(bat);
@@ -622,7 +795,7 @@ export class Humanoid {
 
     const st = { style: look.stance || 0 };
     const arm = { arm: look.arm || 0 };
-    this.defaults = { stance: st, stanceLift: st, drive: st, pull: st, cut: st, defend: st, leave: st, bowl: arm, bowlSpin: arm };
+    this.defaults = { stance: st, stanceLift: st, drive: st, pull: st, cut: st, defend: st, leave: st, sweep: st, upperCut: st, scoop: st, flick: st, coverDrive: st, bowl: arm, bowlSpin: arm };
 
     this.cur = {};
     for (const j of JOINTS) this.cur[j] = [0, 0, 0];
@@ -643,17 +816,18 @@ export class Humanoid {
     this.jerseyTex.needsUpdate = true;
   }
 
-  play(name, params = {}, { blend = 0.15, speed = 1, onEnd = null, force = false } = {}) {
+  play(name, params = {}, { blend = 0.15, speed = 1, onEnd = null, force = false, startAt = 0 } = {}) {
     const full = { ...(this.defaults[name] || {}), ...params };
     const key = JSON.stringify(full);
     if (!force && this.anim && this.animName === name && this.anim.loop && key === this._lastParams) return;
     const clip = CLIPS[name](full);
-    const snap = { hy: this.cur.hy };
+    const snap = { hy: this.cur.hy, bat: this.cur.bat || null };
     for (const j of JOINTS) snap[j] = this.cur[j].map(wrapAngle);
     this.blendFrom = snap;
+    this.wristFrom = this.j.handR.quaternion.clone();
     this.blendT = blend > 0 ? 0 : 1;
     this.blendDur = blend;
-    this.anim = { ...clip, t: 0, speed, onEnd };
+    this.anim = { ...clip, t: startAt, speed, onEnd };
     this.animName = name;
     this._lastParams = key;
   }
@@ -673,10 +847,39 @@ export class Humanoid {
     } else {
       pose = a.fn(a.loop ? a.t % a.dur : a.t);
     }
+    if (this.poseOverride) pose = { ...pose, ...this.poseOverride }; // dev pose viewer
+    if (!this.bat && pose.bat) pose = { ...pose, bat: null };
+    let wrist = null;
     if (this.blendT < 1) {
       this.blendT = Math.min(1, this.blendT + dt / this.blendDur);
-      pose = lerpPose(this.blendFrom, pose, smooth(this.blendT));
+      const w = smooth(this.blendT), from = this.blendFrom;
+      if (pose.bat && !from.bat) {
+        // into a bat-led pose from a joint-angle one: solve it, then blend the resulting arm angles
+        this.applyPose(pose);
+        pose = { ...pose, bat: null };
+        for (const j of ARM_JOINTS) { const r = this.j[j].rotation; pose[j] = [r.x, r.y, r.z]; }
+        wrist = _Q2.copy(this.wristFrom).slerp(this.j.handR.quaternion, w).clone();
+      } else if (!pose.bat && from.bat) {
+        wrist = _Q2.copy(this.wristFrom).slerp(_QI, w).clone();
+      }
+      pose = lerpPose(from, pose, w);
     }
+    this.applyPose(pose);
+    if (wrist) {
+      this.j.handR.quaternion.copy(wrist);
+      if (this.bat && TWO_HANDED.has(this.animName)) this.gripTopHand();
+    }
+    for (const j of ARM_JOINTS) { const r = this.j[j].rotation; this.cur[j] = [r.x, r.y, r.z]; }
+    this.cur.bat = pose.bat || null;
+    if (ended && a.onEnd) {
+      const cb = a.onEnd;
+      a.onEnd = null;
+      cb();
+    }
+  }
+
+  /** set the joints for a pose, plant the feet and, for bat-led poses, place the bat and both hands */
+  applyPose(pose) {
     for (const j of JOINTS) {
       const v = pose[j] || [0, 0, 0];
       this.cur[j] = v;
@@ -685,11 +888,10 @@ export class Humanoid {
     this.cur.hy = pose.hy || 0;
     this.j.hips.position.y = 0.95 + this.cur.hy;
     this.groundFeet(this.cur.hy > 0.02);
-    if (ended && a.onEnd) {
-      const cb = a.onEnd;
-      a.onEnd = null;
-      cb();
-    }
+    if (!this.bat) return;
+    if (pose.bat) this.applyBat(pose.bat);
+    else this.j.handR.quaternion.identity();
+    if (TWO_HANDED.has(this.animName)) this.gripTopHand(pose.bat ? pose.bat.pl : null);
   }
 
   /**
@@ -714,6 +916,154 @@ export class Humanoid {
   handWorld(side = 'R', out = new THREE.Vector3()) {
     this.root.updateMatrixWorld(true);
     return this.j['hand' + side].getWorldPosition(out);
+  }
+
+  /**
+   * Two-bone IK for the left (top) arm so that hand holds the bat handle above the bottom hand.
+   * Worked in the spine's local space: shoulder S, target T, upper arm a, forearm b.
+   */
+  gripTopHand(pole = null) {
+    this.root.updateMatrixWorld(true);
+    _T.copy(TOP_GRIP);
+    this.bat.localToWorld(_T);
+    this.j.spine.worldToLocal(_T);
+    this.solveArm('L', _T, pole ? this.rootDirToSpine(pole, _PL) : POLE);
+  }
+
+  /** a direction given in the batter's root frame, expressed in the spine's local frame */
+  rootDirToSpine(v, out) {
+    this.root.getWorldQuaternion(_Q1);
+    this.j.spine.getWorldQuaternion(_Q2);
+    return out.set(v[0], v[1], v[2]).normalize().applyQuaternion(_Q1).applyQuaternion(_Q2.invert());
+  }
+
+  /**
+   * Bat-led pose: put the bat where `bat` says (sweet spot s, blade direction d from handle to toe,
+   * face normal f; all in the root frame) by turning the bottom hand's wrist and reaching the bottom
+   * arm to it (two-bone IK, elbow towards pole pr). The top hand then grips the handle above it.
+   */
+  applyBat(bat) {
+    const root = this.root, k = root.scale.x, hand = this.j.handR, el = this.j.elR;
+    root.updateMatrixWorld(true);
+    root.getWorldQuaternion(_Q1);
+    _Y.set(-bat.d[0], -bat.d[1], -bat.d[2]).normalize().applyQuaternion(_Q1); // bat +y runs toe -> handle
+    _Z.set(bat.f[0], bat.f[1], bat.f[2]).applyQuaternion(_Q1);
+    _Z.addScaledVector(_Y, -_Z.dot(_Y));
+    if (_Z.lengthSq() < 1e-6) _Z.set(0, 0, 1);
+    _Z.normalize();
+    _X.crossVectors(_Y, _Z);
+    _M.makeBasis(_X, _Y, _Z);
+    _QB.setFromRotationMatrix(_M); // wanted bat world rotation
+    _QH.copy(_QB).multiply(_Q2.copy(this.bat.quaternion).invert()); // wanted hand world rotation
+    // bat origin = sweet spot minus its offset; hand = bat origin minus the bat's offset in the hand
+    _P.set(bat.s[0], bat.s[1], bat.s[2]);
+    root.localToWorld(_P);
+    _P.sub(_W.copy(SWEET).multiplyScalar(k).applyQuaternion(_QB));
+    _P.sub(_W.copy(this.bat.position).multiplyScalar(k).applyQuaternion(_QH));
+    this.j.spine.worldToLocal(_T.copy(_P));
+    this.solveArm('R', _T, this.rootDirToSpine(bat.pr || [-0.4, -1, 0.15], _PR));
+    el.updateWorldMatrix(true, false);
+    el.getWorldQuaternion(_Q2);
+    hand.quaternion.copy(_Q2.invert().multiply(_QH));
+  }
+
+  /** two-bone IK in the spine's local space: shoulder S, target T, upper arm a, forearm b, elbow towards pole */
+  solveArm(side, target, pole) {
+    const sh = this.j['sh' + side], el = this.j['el' + side];
+    _T.copy(target);
+    const S = sh.position, a = 0.29, b = 0.27;
+    _D.subVectors(_T, S);
+    let d = _D.length();
+    if (d < 1e-4) return;
+    _D.divideScalar(d);
+    d = clamp(d, 0.08, a + b - 0.002);
+    const cosB = clamp((a * a + d * d - b * b) / (2 * a * d), -1, 1);
+    const sinB = Math.sqrt(1 - cosB * cosB);
+    // elbow points down and a little forward/outward
+    _W.copy(pole).addScaledVector(_D, -pole.dot(_D)).normalize();
+    _U.copy(_D).multiplyScalar(cosB).addScaledVector(_W, sinB); // upper-arm direction
+    _E.copy(S).addScaledVector(_U, a); // elbow
+    _F.subVectors(_T, _E).normalize(); // forearm direction
+    // shoulder frame: local -y along the upper arm, local +z towards the forearm (elbow bends about x)
+    _Y.copy(_U).negate();
+    _Z.copy(_F).addScaledVector(_U, -_F.dot(_U));
+    if (_Z.lengthSq() < 1e-6) _Z.set(0, 0, 1);
+    _Z.normalize();
+    _X.crossVectors(_Y, _Z);
+    _M.makeBasis(_X, _Y, _Z);
+    sh.quaternion.setFromRotationMatrix(_M);
+    const cosG = clamp((a * a + b * b - d * d) / (2 * a * b), -1, 1);
+    el.rotation.set(-(Math.PI - Math.acos(cosG)), 0, 0);
+  }
+
+  /**
+   * Find the contact-pose correction (hand height `up`, crouch `dh`) and footwork that put the bat's
+   * sweet spot on `target` (world) at the clip's contact frame `tc`, starting from feet at (fx, fz).
+   * Returns { aim, x, z } (root position to slide to).
+   */
+  aimShot(name, params, tc, target, fx, fz, lim) {
+    const root = this.root, keep = root.position.clone();
+    // low balls (yorkers, full tosses at the toes) are dug out with the bottom of the blade
+    const spot = _S2.copy(SWEET);
+    spot.y = SWEET.y - 0.17 * clamp((0.35 - target.y) / 0.3, 0, 1);
+    const keepCur = { ...this.cur }, keepWrist = this.j.handR.quaternion.clone();
+    const probe = (aim) => {
+      const full = { ...(this.defaults[name] || {}), ...params, aim };
+      const pose = CLIPS[name](full).fn(tc);
+      root.position.set(fx, 0, fz);
+      this.applyPose(pose);
+      root.updateMatrixWorld(true);
+      return this.bat.localToWorld(_P.copy(spot));
+    };
+    const evaluate = (aim) => {
+      const p = probe(aim);
+      // footwork absorbs the horizontal miss (within limits); the pose has to sort out the height
+      const nx = clamp(fx + (target.x - p.x), lim.x0, lim.x1), nz = clamp(fz + (target.z - p.z), lim.z0, lim.z1);
+      const rx = target.x - (p.x + nx - fx), rz = target.z - (p.z + nz - fz), ry = target.y - p.y;
+      return { cost: ry * ry + 0.5 * (rx * rx + rz * rz) + 0.02 * (aim.up * aim.up + aim.dh * aim.dh + aim.lean * aim.lean), x: nx, z: nz };
+    };
+    let aim = { up: 0, dh: 0, lean: 0 }, best = evaluate(aim);
+    // coarse grid first (avoids getting stuck), then refine
+    for (const lean of [0, 0.25, 0.5, 0.8]) {
+      for (const dh of [0, -0.15, -0.3, -0.45, -0.58]) {
+        for (let up = -1.2; up <= 1.21; up += 0.4) {
+          const g = { up, dh, lean }, r = evaluate(g);
+          if (r.cost < best.cost) { best = r; aim = g; }
+        }
+      }
+    }
+    for (const step of [0.2, 0.1, 0.05, 0.025]) {
+      for (const key of ['up', 'dh', 'lean', 'up', 'dh', 'lean']) {
+        for (const sgn of [1, -1]) {
+          const tryAim = { ...aim, [key]: aim[key] + sgn * step * (key === 'dh' ? 0.4 : 1) };
+          tryAim.up = clamp(tryAim.up, -1.5, 1.5);
+          tryAim.dh = clamp(tryAim.dh, -0.58, 0.06);
+          tryAim.lean = clamp(tryAim.lean, -0.15, 0.85);
+          const r = evaluate(tryAim);
+          if (r.cost < best.cost) { best = r; aim = tryAim; }
+        }
+      }
+    }
+    root.position.copy(keep);
+    this.cur = keepCur;
+    this.applyPose(keepCur);
+    this.j.handR.quaternion.copy(keepWrist);
+    if (TWO_HANDED.has(this.animName)) this.gripTopHand();
+    root.updateMatrixWorld(true);
+    return { aim, x: best.x, z: best.z, err: Math.sqrt(best.cost) };
+  }
+
+  /** world position of the bat's sweet spot */
+  sweetWorld(out = new THREE.Vector3()) {
+    this.root.updateMatrixWorld(true);
+    return this.bat.localToWorld(out.copy(SWEET));
+  }
+
+  /** world position of a foot's sole (heel when toe=false) */
+  footWorld(side = 'L', toe = true, out = new THREE.Vector3()) {
+    this.root.updateMatrixWorld(true);
+    out.set(0, SOLE_Y, toe ? SOLE_Z[1] : SOLE_Z[0]);
+    return this.j['kn' + side].localToWorld(out);
   }
 
   dispose() {

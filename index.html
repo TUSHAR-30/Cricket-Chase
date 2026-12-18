@@ -41,6 +41,12 @@
 
     <!-- ============ Batting controls ============ -->
     <div id="bat-controls" class="controls hidden">
+      <!-- footwork: hold to shuffle across the crease (← →) -->
+      <div id="shuffle">
+        <button class="sh" id="sh-l" aria-label="Move left">◀</button>
+        <span class="sh-lbl">MOVE<small>← →</small></span>
+        <button class="sh" id="sh-r" aria-label="Move right">▶</button>
+      </div>
       <div id="joy">
         <div id="joy-ring">
           <span class="jl jl-up">STRAIGHT</span>
@@ -163,7 +169,7 @@
               <span class="k k-loft">LOFT<kbd>K</kbd></span>
               <span class="k k-block">BLOCK<kbd>L</kbd></span>
             </div>
-            <p class="ht-sub">Aim with the joystick or arrow keys. Lofted shots go over fielders but can be caught. Press C or tap the camera button to switch between the view behind the batter and the broadcast view.</p>
+            <p class="ht-sub">Watch the orange marker and get in line: hold ◀ ▶ (← →) to move across the crease before the ball arrives. Aim with the joystick or W A S D. Lofted shots go over fielders but can be caught. Press C or tap the camera button to switch between the view behind the batter, the batter's own eye view and the broadcast view.</p>
           </section>
           <section class="ht-card">
             <div class="ht-art">🏃</div>

@@ -14,7 +14,7 @@ const SCRIPTS = {
   bat2: {
     balls: 2,
     on: {
-      ball: (t) => t.ui.coach('Aim with the <b>joystick</b> (or arrow keys) to hit into the gaps. <b>LOFT</b> (K) goes over the fielders — but can be caught!', '#joy-ring, .act.loft'),
+      ball: (t) => t.ui.coach('Move into line with <b>◀ ▶</b> (← →) as the bowler runs in, then aim with the <b>joystick</b> (or W A S D) to hit into the gaps. <b>LOFT</b> (K) goes over the fielders — but can be caught!', '#shuffle, #joy-ring, .act.loft'),
       hit: (t) => t.ui.coach(null),
     },
   },

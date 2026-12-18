@@ -79,7 +79,7 @@ export class Review {
         $('rv-verdict').className = 'hidden';
         this.hidePlayers(false);
         g.recorder.apply(this.liveT);
-        for (const a of g.actors) a.h.root.rotation.set(0, a.yaw, 0);
+        for (const a of g.actors) a.syncRoot();
         g.screen.decision(o.out ? 'out' : 'notout', o.decisionSub || '');
         g.rig.setShot(V(0, 13, 44), g.screen.mainPos, 30);
         if (o.out) g.audio.cheer(0.9, 2.5); else g.audio.cheer(0.6, 1.6);
@@ -224,7 +224,7 @@ export class Review {
     $('review-ui').classList.add('hidden');
     g.ui.showReplay(false);
     g.recorder.apply(this.liveT);
-    for (const act of g.actors) act.h.root.rotation.set(0, act.yaw, 0);
+    for (const act of g.actors) act.syncRoot();
     g.stadium.freezeStumps = false;
     g.umpires[0].h.play('idle', {}, { force: true });
     g.umpires[1].h.play('idle', {}, { force: true });

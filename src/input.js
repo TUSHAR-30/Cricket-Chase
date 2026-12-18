@@ -4,6 +4,7 @@ export class Input {
     this.canvas = canvas;
     this.keys = new Set();
     this.joy = { x: 0, y: 0, active: false, id: null };
+    this.shuf = { l: false, r: false }; // footwork buttons held
     this.handlers = { action: () => {}, aimDelta: () => {}, aimHover: () => {}, aimSet: () => {}, aimLeave: () => {}, aimPad: () => {}, variation: () => {}, side: () => {}, pause: () => {}, review: () => {}, anyKey: () => {} };
     this.enabled = { bat: false, bowl: false };
     this.bindKeys();
@@ -23,6 +24,8 @@ export class Input {
       if (k === 'escape' || k === 'p') { this.handlers.pause(); return; }
       if (k === 'v') this.handlers.review();
       if (k === 'c' && this.handlers.camera) this.handlers.camera();
+      const fw = { arrowleft: 'sh-l', arrowright: 'sh-r' }[k];
+      if (fw && this.enabled.bat) this.flashShuffle(fw, true);
       this.handlers.anyKey(k);
       if (this.enabled.bat && map[k]) { e.preventDefault(); this.handlers.action(map[k]); this.flash(map[k]); }
       if (this.enabled.bowl) {
@@ -31,7 +34,12 @@ export class Input {
         if (k === 'o') this.handlers.side();
       }
     });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
+    window.addEventListener('keyup', (e) => {
+      const k = e.key.toLowerCase();
+      this.keys.delete(k);
+      const fw = { arrowleft: 'sh-l', arrowright: 'sh-r' }[k];
+      if (fw) this.flashShuffle(fw, false);
+    });
     window.addEventListener('blur', () => this.keys.clear());
   }
 
@@ -42,14 +50,26 @@ export class Input {
     setTimeout(() => el.classList.remove('pressed'), 120);
   }
 
-  /** Aim vector: x right(+) / left(-), y up(+) toward bowler. null when neutral. */
+  flashShuffle(id, on) { const el = document.getElementById(id); if (el) el.classList.toggle('pressed', on); }
+
+  /** footwork: -1 move left on screen, +1 right, 0 still (← → or the move buttons, held) */
+  getShuffle() {
+    const k = this.keys;
+    const l = k.has('arrowleft') || this.shuf.l, r = k.has('arrowright') || this.shuf.r;
+    return (r ? 1 : 0) - (l ? 1 : 0);
+  }
+
+  /**
+   * Shot aim: x right(+) / left(-), y up(+) toward bowler, null when neutral. W A S D or the joystick
+   * (the arrow keys are footwork while batting).
+   */
   getDir() {
     let x = 0, y = 0;
     const k = this.keys;
-    if (k.has('arrowleft') || k.has('a')) x -= 1;
-    if (k.has('arrowright') || k.has('d')) x += 1;
-    if (k.has('arrowup') || k.has('w')) y += 1;
-    if (k.has('arrowdown') || k.has('s')) y -= 1;
+    if (k.has('a')) x -= 1;
+    if (k.has('d')) x += 1;
+    if (k.has('w')) y += 1;
+    if (k.has('s')) y -= 1;
     if (this.joy.active || Math.hypot(this.joy.x, this.joy.y) > 0.01) { x = this.joy.x; y = this.joy.y; }
     if (Math.hypot(x, y) < 0.3) return null;
     return { x, y };
@@ -98,6 +118,14 @@ export class Input {
   }
 
   bindButtons() {
+    // footwork buttons: held down to keep moving (several fingers can be down at once)
+    for (const [id, key] of [['sh-l', 'l'], ['sh-r', 'r']]) {
+      const b = document.getElementById(id);
+      if (!b) continue;
+      const set = (on) => (e) => { e.preventDefault(); e.stopPropagation(); this.shuf[key] = on; b.classList.toggle('pressed', on); };
+      b.addEventListener('pointerdown', (e) => { b.setPointerCapture(e.pointerId); set(true)(e); });
+      for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, set(false));
+    }
     const side = document.getElementById('side-btn');
     if (side) side.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); this.handlers.side(); });
     document.querySelectorAll('.act').forEach((b) => {

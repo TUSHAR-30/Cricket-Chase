@@ -21,6 +21,9 @@ export class CameraRig {
     // the keeper stands so the view clears him
     this.batCam = false;
     this.keeperZ = 13.6;
+    // batter's-eye view (a kind of batting camera): eyeTrack gives the striker's eye point
+    this.batEye = false;
+    this.eyeTrack = null;
   }
 
   get aspect() { return this.camera.aspect; }
@@ -44,7 +47,7 @@ export class CameraRig {
    * as he reaches the crease.
    */
   frameRunup() {
-    if (this.batCam) { this.frameBehind(); return; }
+    if (this.batCam) { if (this.batEye) this.frameEye(); else this.frameBehind(); return; }
     const BASE_FOV = 10.5, BASE_Y = 10.5, BASE_Z = -48, LOOK_Y = 0.5, LOOK_Z = 5.2;
     const bw = this.bowlerTrack ? this.bowlerTrack() : null;
     const elev = (y, z) => Math.atan2(y - BASE_Y, z - BASE_Z);
@@ -83,6 +86,21 @@ export class CameraRig {
     this.targetFov = this.fitFov(vfov, vfov * 1.4);
   }
 
+  /**
+   * Batter's eye: from the striker's eyes straight down the pitch at the bowler, as he sees it. The
+   * striker's own head is hidden (the game does that). Steady on purpose: it follows where he stands
+   * (his shuffles) smoothly, but not every nod of the head, and it looks a touch down the pitch so the
+   * length of the ball and the pitch marker read clearly. Once the ball is hit the follow camera takes
+   * over from the batter's end.
+   */
+  frameEye() {
+    const e = this.eyeTrack && this.eyeTrack();
+    if (!e) { this.frameBehind(); return; }
+    this.targetPos.copy(e);
+    this.targetLook.set(e.x * 0.4, 0.7, e.z - 22);
+    this.targetFov = this.fitFov(34, 54);
+  }
+
   setFollow(getTarget) {
     this.mode = 'follow';
     // the follow camera works from the end the view was already at: behind the batter or the bowler
@@ -119,14 +137,16 @@ export class CameraRig {
   }
 
   /** replays: a close, side-on shot of the batter playing the stroke (p: his position), or null to follow the ball */
-  replayClose(p) {
+  replayClose(p, hand = 1) {
     const r = this.replay;
     if (!r || r.fixed) return;
     if (!p) { r.close = false; return; }
     const first = r.close === undefined;
     r.close = true;
-    this.targetPos.set(p.x + 7.6, 1.75, p.z - 2.0); // side-on, far enough back for the whole batter, bat and follow-through
-    this.targetLook.set(p.x + 0.2, 1.0, p.z - 0.2);
+    // side-on from the side he faces (off side: +x for a right-hander), far enough back for the whole
+    // batter, bat and follow-through
+    this.targetPos.set(p.x + 7.6 * hand, 1.75, p.z - 2.0);
+    this.targetLook.set(p.x + 0.2 * hand, 1.0, p.z - 0.2);
     this.targetFov = this.fitFov(30, 38);
     if (first) this.snap();
   }

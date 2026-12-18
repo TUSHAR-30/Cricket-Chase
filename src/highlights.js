@@ -51,7 +51,7 @@ export class Highlights {
     for (const a of r.actors) {
       const p = a.h.root.position;
       d[k++] = p.x * QP; d[k++] = p.y * QP; d[k++] = p.z * QP;
-      d[k++] = a.yaw * QY;
+      d[k++] = (a.h.mirror ? -a.yaw : a.yaw) * QY; // the body's own (simulated) yaw: mirrored for a left-hander
       for (const j of JOINTS) {
         q.copy(a.h.j[j].quaternion);
         d[k++] = q.x * QQ; d[k++] = q.y * QQ; d[k++] = q.z * QQ; d[k++] = q.w * QQ;
@@ -198,11 +198,12 @@ export class Theatre {
     // the stroke close up: the batter's own angle throughout, or (broadcast) a cut from the bowler's
     // end view to side-on as the ball arrives, until it has left the bat
     const st = this.cast.find((a) => a.striker) || this.cast[0];
-    const p = st.h.root.position;
+    const H = st.h.mirror ? -1 : 1; // a left-hander: his real position, and side-on from his front
+    const p = st.h.real(st.h.root.position.clone());
     if (!afterHit && this.mode === 'player') {
-      r.setShot(new THREE.Vector3(p.x + 5.0, 1.6, p.z - 4.6), new THREE.Vector3(p.x, 1.0, p.z + 0.1), 30, this.t < 0.05);
+      r.setShot(new THREE.Vector3(p.x + 5.0 * H, 1.6, p.z - 4.6), new THREE.Vector3(p.x, 1.0, p.z + 0.1), 30, this.t < 0.05);
     } else if (!afterHit && c.contactT != null && this.t > c.contactT - 0.6) {
-      r.setShot(new THREE.Vector3(p.x + 7.6, 1.75, p.z - 2.0), new THREE.Vector3(p.x + 0.2, 1.0, p.z - 0.2), 30, !this.closeCut);
+      r.setShot(new THREE.Vector3(p.x + 7.6 * H, 1.75, p.z - 2.0), new THREE.Vector3(p.x + 0.2 * H, 1.0, p.z - 0.2), 30, !this.closeCut);
       this.closeCut = true;
     }
   }

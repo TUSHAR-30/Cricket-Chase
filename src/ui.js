@@ -288,10 +288,12 @@ export class UI {
 
   // ------------------------------------------------ settings
   /** joystick direction labels follow the camera: the off side is on the left from the bowler's end */
-  setAimLabels(behind) {
+  setAimLabels(behind, hand = 1) {
+    // (a left-hander's off side is the other way round)
     const l = document.querySelector('.jl-left'), r = document.querySelector('.jl-right');
-    if (l) l.textContent = behind ? 'LEG' : 'OFF';
-    if (r) r.textContent = behind ? 'OFF' : 'LEG';
+    const offRight = behind === hand > 0;
+    if (l) l.textContent = offRight ? 'LEG' : 'OFF';
+    if (r) r.textContent = offRight ? 'OFF' : 'LEG';
     // the behind-the-batter view needs the middle of the screen clear for the ball's flight
     document.body.classList.toggle('batcam', !!behind);
   }
@@ -316,7 +318,7 @@ export class UI {
       { key: 'sound', label: 'Sound', get: () => Save.data.sound !== false, opts: [[true, 'On'], [false, 'Off']] },
       { key: 'volume', label: 'Volume', opts: [[0.4, 'Low'], [0.7, 'Medium'], [1, 'High']] },
       { key: 'replays', label: 'Replays', hint: 'Sixes, wickets and close calls', opts: [['key', 'Key moments'], ['off', 'Off']] },
-      { key: 'batCam', label: 'Batting camera', hint: 'You can also press C or tap the camera button', opts: [['behind', 'Behind batter'], ['broadcast', 'Broadcast']] },
+      { key: 'batCam', label: 'Batting camera', hint: 'You can also press C or tap the camera button', opts: [['behind', 'Behind batter'], ['eye', "Batter's eye"], ['broadcast', 'Broadcast']] },
       { key: 'pip', label: 'Batters window', hint: 'Side view of the runners', opts: [[true, 'On'], [false, 'Off']] },
       { key: 'scenes', label: 'Cut-scenes', hint: 'Walk-offs, physio, celebrations', opts: [[true, 'On'], [false, 'Off']] },
       { key: 'time', label: 'Match time', opts: [['day', 'Day'], ['night', 'Night'], ['random', 'Random']] },
@@ -482,6 +484,12 @@ export class UI {
     this.timingTimer = setTimeout(() => t.classList.remove('show'), 900);
   }
 
+  /**
+   * What the batting controls show: 'ready' (footwork, aim and the shot buttons; no RUN yet), 'shot'
+   * (shot played: nothing more to press) and 'run' (the ball's in play: just RUN, bigger)
+   */
+  setBatPhase(phase) { $('bat-controls').dataset.phase = phase; }
+
   setRunState(state) {
     const b = $('run-btn');
     b.classList.toggle('hint', state === 'hint');
@@ -550,9 +558,9 @@ export class UI {
     $('bowl-btn').classList.remove('hidden');
   }
 
-  setAimHint(on) {
+  setAimHint(on, hand = 1) {
     $('aim-hint').classList.toggle('hidden', !on);
-    if (on && !this.aimPadDrawn) { this.aimPadDrawn = true; drawAimPad($('aim-pad-c')); }
+    if (on && this.aimPadHand !== hand) { this.aimPadHand = hand; drawAimPad($('aim-pad-c'), hand); } // OFF / LEG for this batter
     $('aim-pad').classList.toggle('hidden', !on);
     $('variations').classList.toggle('hidden', !on);
     $('side-btn').classList.toggle('hidden', !on);
@@ -655,7 +663,7 @@ export class UI {
  * The line-and-length pad: the batter's half of the pitch from above, as the bowler looks down it
  * (batter's stumps at the top, off side on the left), with the length bands named.
  */
-function drawAimPad(c) {
+function drawAimPad(c, hand = 1) {
   const x = c.getContext('2d'), W = c.width, H = c.height;
   const X = (wx) => ((wx - AIM_PAD.xL) / (AIM_PAD.xR - AIM_PAD.xL)) * W, Y = (wz) => ((wz - AIM_PAD.zT) / (AIM_PAD.zB - AIM_PAD.zT)) * H;
   x.clearRect(0, 0, W, H);
@@ -680,5 +688,5 @@ function drawAimPad(c) {
   x.fillStyle = '#fff';
   for (const s of [-0.11, 0, 0.11]) { x.beginPath(); x.arc(X(s), Y(10.06), 4, 0, Math.PI * 2); x.fill(); }
   x.font = '900 21px system-ui, sans-serif'; x.lineWidth = 4; x.strokeStyle = 'rgba(0,0,0,.55)'; x.fillStyle = '#fff';
-  for (const [t, u] of [['OFF', 0.16], ['LEG', 0.84]]) { x.strokeText(t, W * u, H - 16); x.fillText(t, W * u, H - 16); }
+  for (const [t, u] of hand > 0 ? [['OFF', 0.16], ['LEG', 0.84]] : [['LEG', 0.16], ['OFF', 0.84]]) { x.strokeText(t, W * u, H - 16); x.fillText(t, W * u, H - 16); }
 }

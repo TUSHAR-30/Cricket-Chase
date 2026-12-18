@@ -97,6 +97,8 @@ With the dev server running, open `/viewer.html` (for example `http://localhost:
 - `&drop`: every catch is dropped; with `&trace&until=drop` it stops after a drop and traces who fields the ball
 - `&mclick=x,y` / `&mhover=x,y`: with `&bowl&until=aim`, a mouse click / hover at screen fractions (click places the marker, hover shows the faint preview)
 - `&padtap=u,v`: with `&bowl&until=aim`, simulate a tap on the line-and-length pad (u across from the off side, v down from the stumps)
+- `&shuf=l|r`: hold a footwork button (shuffle left / right on screen) while you bat; `&batlog` entries now note left-handers (`L`)
+- `&ushot=ground|loft|defend` / `&urun`: when you're batting, press that shot on time / call a run once the ball's in play; `&eyecam`: the batter's-eye camera; `&pipon`: batters window on (it starts off on phones)
 - `&perf`: show draw calls, triangles and texture/geometry counts each frame (to tune for phones)
 - `&lod=lo|hi`: force every character into its low-detail (one skinned mesh) or full-detail model
 - `?cover&freeze&force=loft&until=play&after=S&cam=x,y,z,lx,ly,lz,fov`: stage cover renders

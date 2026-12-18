@@ -46,7 +46,7 @@ const SWEET = new THREE.Vector3(0, -0.56, 0.025);
 // a ball held in the right hand (hand space: the palm is +x), cradled by the curled fingers
 export const BALL_IN_HAND = new THREE.Vector3(0.042, -0.12, 0.006);
 const POLE = new THREE.Vector3(0.45, -1, 0.55).normalize();
-const TWO_HANDED = new Set(['stance', 'stanceLift', 'drive', 'pull', 'cut', 'defend', 'leave', 'sweep', 'upperCut', 'scoop', 'flick', 'coverDrive']);
+const TWO_HANDED = new Set(['stance', 'stanceLift', 'shuffle', 'drive', 'pull', 'cut', 'defend', 'leave', 'sweep', 'upperCut', 'scoop', 'flick', 'coverDrive']);
 const _T = new THREE.Vector3(), _D = new THREE.Vector3(), _W = new THREE.Vector3(), _U = new THREE.Vector3();
 const _E = new THREE.Vector3(), _F = new THREE.Vector3(), _X = new THREE.Vector3(), _Y = new THREE.Vector3();
 const _Z = new THREE.Vector3(), _P = new THREE.Vector3(), _S2 = new THREE.Vector3(), _M = new THREE.Matrix4();
@@ -913,6 +913,20 @@ function leaveClip({ style = 0 }) {
   return keyframes([[0, liftOf(st)], [0.2, up], [0.7, up], [1.0, down], [1.35, relaxPose(st, -0.3)]]);
 }
 
+/** shuffling across the crease in the stance: short side-steps, one foot then the other, bat still held */
+function shuffleFn({ style = 0 }) {
+  const st = STANCES[style] || STANCE;
+  return (t) => {
+    const ph = (t / 0.46) * Math.PI * 2;
+    const l = Math.max(0, Math.sin(ph)), r = Math.max(0, -Math.sin(ph));
+    return merge(st, {
+      hy: st.hy + 0.012 * Math.abs(Math.sin(ph)),
+      hipL: [st.hipL[0] - 0.22 * l, st.hipL[1], st.hipL[2] + 0.06 * l], knL: [st.knL[0] + 0.38 * l, 0, 0],
+      hipR: [st.hipR[0] - 0.22 * r, st.hipR[1], st.hipR[2] - 0.06 * r], knR: [st.knR[0] + 0.38 * r, 0, 0],
+    });
+  };
+}
+
 /** stance with an occasional bat tap and gentle breathing */
 function stanceFn({ style = 0 }) {
   const st = STANCES[style] || STANCE;
@@ -1178,6 +1192,7 @@ const umpireWide = { shR: [0, 0, -1.55], shL: [0, 0, 1.55], elL: [0, 0, 0], elR:
 const CLIPS = {
   idle: () => ({ fn: (t) => merge(STAND, { spine: [0.02 + Math.sin(t * 2) * 0.015, 0, 0] }), dur: Math.PI, loop: true }),
   stance: (p) => ({ fn: stanceFn(p), dur: 1.9 * 6, loop: true }),
+  shuffle: (p) => ({ fn: shuffleFn(p), dur: 0.46, loop: true }),
   stanceLift: (p) => ({ fn: () => liftOf(STANCES[p.style || 0] || STANCE), dur: 1, loop: true }),
   ready: () => ({ fn: () => READY, dur: 1, loop: true }),
   keep: () => ({ fn: () => KEEP, dur: 1, loop: true }),
@@ -1252,6 +1267,7 @@ export class Humanoid {
     const k = screenH / (2 * Math.tan((camera.fov * Math.PI) / 360));
     for (const h of Humanoid.all) {
       h.j.hips.getWorldPosition(_lodP);
+      if (h.mirror) _lodP.x = -_lodP.x;
       const d = Math.max(0.1, _lodP.distanceTo(camera.position));
       const px = (1.8 * h.root.scale.y * k) / d;
       h.setDetail(px > minPx * (h.detailHi ? 0.8 : 1));
@@ -1466,6 +1482,7 @@ export class Humanoid {
       grp.add(m);
       this.meshes.push(m); this.lodHi.push(m);
       if (loParts[joint]) lowParts.push([merged(loParts[joint]), grp]);
+      if (joint === 'neck') this.headGroup = grp;
       if (joint === 'handL') this.handGripL = grp;
       if (joint === 'handLfree') this.handFreeL = grp;
       if (joint === 'handR') this.handOpenR = grp;
@@ -1522,10 +1539,11 @@ export class Humanoid {
 
     this.root.scale.setScalar(look.height || 1);
     Humanoid.all.add(this);
+    if (o.lefty) this.setMirror();
 
     const st = { style: look.stance || 0 };
     const arm = { arm: look.arm || 0 };
-    this.defaults = { stance: st, stanceLift: st, drive: st, pull: st, cut: st, defend: st, leave: st, sweep: st, upperCut: st, scoop: st, flick: st, coverDrive: st, bowl: arm, bowlSpin: arm };
+    this.defaults = { stance: st, stanceLift: st, shuffle: st, drive: st, pull: st, cut: st, defend: st, leave: st, sweep: st, upperCut: st, scoop: st, flick: st, coverDrive: st, bowl: arm, bowlSpin: arm };
 
     this.cur = {};
     for (const j of JOINTS) this.cur[j] = [0, 0, 0];
@@ -1828,15 +1846,51 @@ export class Humanoid {
   }
   get pointing() { return !!this.handPointR && this.handPointR.scale.x > 0.5; }
 
+  /**
+   * Left-handers: the body is simulated exactly as a right-hander standing in a mirror-image world
+   * (x -> -x: root.position.x and yaw are set mirrored by whoever moves it), and only drawn mirrored:
+   * every mesh's world matrix is reflected across x = 0 just for its draw (and its shadow), so all the
+   * poses, IK and collision maths stay untouched. World points handed in or out are reflected here.
+   */
+  setMirror() {
+    this.mirror = true;
+    const R = new THREE.Matrix4().makeScale(-1, 1, 1), saved = new THREE.Matrix4();
+    const before = (o) => { saved.copy(o.matrixWorld); o.matrixWorld.premultiply(R); };
+    const after = (o) => o.matrixWorld.copy(saved);
+    this.root.traverse((o) => {
+      if (!o.isMesh) return;
+      o.frustumCulled = false; // its bounds are where the simulation is, not where it's drawn
+      o.onBeforeRender = (r, sc, cam, g, m, grp) => before(o);
+      o.onAfterRender = () => after(o);
+      o.onBeforeShadow = (r, obj, cam, shadowCam) => { before(o); o.modelViewMatrix.multiplyMatrices(shadowCam.matrixWorldInverse, o.matrixWorld); };
+      o.onAfterShadow = () => after(o);
+    });
+    // the shirt's name and number would read backwards: flip the texture back
+    this.jerseyTex.wrapS = THREE.RepeatWrapping;
+    this.jerseyTex.repeat.x = -1;
+  }
+
+  /** hide the head and helmet (the batter's-eye camera sits inside it) */
+  setHeadHidden(on) { if (this.headGroup) this.headGroup.visible = !on; }
+
+  /** where his eyes are (world), for the batter's-eye camera */
+  eyeWorld(out = new THREE.Vector3()) {
+    this.root.updateMatrixWorld(true);
+    return this.real(this.j.neck.localToWorld(out.set(0, 0.155, 0.07)));
+  }
+
+  /** a simulation-space point to where it's drawn (and back): reflected for a left-hander */
+  real(v) { if (this.mirror) v.x = -v.x; return v; }
+
   /** where a ball held in the right hand sits: against the palm, at the roots of the fingers */
   ballWorld(out = new THREE.Vector3()) {
     this.root.updateMatrixWorld(true);
-    return this.j.handR.localToWorld(out.copy(BALL_IN_HAND));
+    return this.real(this.j.handR.localToWorld(out.copy(BALL_IN_HAND)));
   }
 
   handWorld(side = 'R', out = new THREE.Vector3()) {
     this.root.updateMatrixWorld(true);
-    return this.j['hand' + side].getWorldPosition(out);
+    return this.real(this.j['hand' + side].getWorldPosition(out));
   }
 
   /**
@@ -1931,6 +1985,16 @@ export class Humanoid {
    * Returns { aim, x, z } (root position to slide to).
    */
   aimShot(name, params, tc, target, fx, fz, lim) {
+    if (this.mirror) {
+      // solve as the right-hander in the mirror-image world, then reflect the footwork back
+      const r = this.aimShotSim(name, params, tc, { x: -target.x, y: target.y, z: target.z }, -fx, fz, { ...lim, x0: -lim.x1, x1: -lim.x0 });
+      r.x = -r.x;
+      return r;
+    }
+    return this.aimShotSim(name, params, tc, target, fx, fz, lim);
+  }
+
+  aimShotSim(name, params, tc, target, fx, fz, lim) {
     const root = this.root, keep = root.position.clone();
     // low balls (yorkers, full tosses at the toes) are dug out with the bottom of the blade
     const spot = _S2.copy(SWEET);
@@ -1985,14 +2049,14 @@ export class Humanoid {
   /** world position of the bat's sweet spot */
   sweetWorld(out = new THREE.Vector3()) {
     this.root.updateMatrixWorld(true);
-    return this.bat.localToWorld(out.copy(SWEET));
+    return this.real(this.bat.localToWorld(out.copy(SWEET)));
   }
 
   /** world position of a foot's sole (heel when toe=false) */
   footWorld(side = 'L', toe = true, out = new THREE.Vector3()) {
     this.root.updateMatrixWorld(true);
     out.set(0, SOLE_Y, toe ? SOLE_Z[1] : SOLE_Z[0]);
-    return this.j['kn' + side].localToWorld(out);
+    return this.real(this.j['kn' + side].localToWorld(out));
   }
 
   dispose() {

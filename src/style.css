@@ -101,6 +101,24 @@ body.camui #over-balls:not(.x) { margin-right: 50px; }
 .controls { position: absolute; left: 0; right: 0; bottom: 0; height: 0; pointer-events: none; }
 .controls > * { pointer-events: auto; }
 #joy { position: absolute; left: calc(18px + var(--safe-l)); bottom: calc(18px + var(--safe-b)); touch-action: none; }
+/* batting phases: RUN only once the ball is off the bat; the aim and shot controls go once the shot is played */
+#bat-controls:not([data-phase="run"]) .act.run { display: none; }
+#bat-controls[data-phase="shot"] #joy, #bat-controls[data-phase="shot"] #shuffle, #bat-controls[data-phase="shot"] .act:not(.run),
+#bat-controls[data-phase="run"] #joy, #bat-controls[data-phase="run"] #shuffle, #bat-controls[data-phase="run"] .act:not(.run) { display: none; }
+#bat-controls[data-phase="run"] .btn-grid { grid-template-columns: auto; grid-template-rows: auto; }
+#bat-controls[data-phase="run"] .act.run { width: 110px; height: 110px; font-size: 19px; }
+/* footwork: hold-to-move buttons just above the shot joystick */
+#shuffle {
+  position: absolute; left: calc(18px + var(--safe-l)); bottom: calc(18px + 150px + 10px + var(--safe-b)); width: 150px;
+  display: flex; align-items: center; justify-content: space-between; pointer-events: auto; touch-action: none;
+}
+#shuffle .sh {
+  width: 50px; height: 40px; border-radius: 12px; font-size: 18px; color: #fff; touch-action: none;
+  background: rgba(10,18,40,.55); border: 2px solid rgba(255,255,255,.3); transition: transform .08s, background .08s;
+}
+#shuffle .sh.pressed { background: #ffd23f; color: #1c1400; border-color: #ffd23f; transform: scale(.94); }
+.sh-lbl { font-size: 11px; font-weight: 900; letter-spacing: 1px; text-align: center; text-shadow: 0 1px 3px #000; }
+.sh-lbl small { display: block; font-size: 9px; font-weight: 700; opacity: .7; letter-spacing: 0; }
 #joy-ring {
   width: 150px; height: 150px; border-radius: 50%; position: relative;
   background: radial-gradient(circle, rgba(255,255,255,.08), rgba(10,18,40,.55) 70%); border: 2px solid rgba(255,255,255,.25);
@@ -116,7 +134,7 @@ body.camui #over-balls:not(.x) { margin-right: 50px; }
 .jl-right { right: 8px; top: 50%; transform: translateY(-50%); }
 .btn-grid {
   position: absolute; right: calc(16px + var(--safe-r)); bottom: calc(16px + var(--safe-b));
-  display: grid; grid-template-columns: 86px 86px; grid-template-rows: 86px 86px; gap: 10px;
+  display: grid; grid-template-columns: 86px 86px 86px; grid-template-rows: 86px; gap: 10px;
 }
 .act {
   border-radius: 50%; font-weight: 900; font-size: 15px; letter-spacing: 1px; display: flex; flex-direction: column;
@@ -417,8 +435,12 @@ h3 { margin: 6px 0; }
   .pl { min-width: 150px; font-size: 11px; padding: 2px 7px; }
   #players { top: 50px; }
   #joy-ring { width: 124px; height: 124px; }
+  #shuffle { width: 124px; bottom: calc(18px + 124px + 8px + var(--safe-b)); }
+  #shuffle .sh { width: 44px; height: 36px; }
+  .sh-lbl small { display: none; }
   #joy-knob { width: 48px; height: 48px; margin: -24px 0 0 -24px; }
-  .btn-grid { grid-template-columns: 70px 70px; grid-template-rows: 70px 70px; gap: 8px; }
+  .btn-grid { grid-template-columns: 70px 70px 70px; grid-template-rows: 70px; gap: 8px; }
+  #bat-controls[data-phase="run"] .act.run { width: 88px; height: 88px; font-size: 16px; }
   .act { font-size: 13px; }
   .act small { display: none; }
   #bowl-controls { --pad-x: calc(12px + var(--safe-l)); }

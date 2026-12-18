@@ -105,6 +105,8 @@ async function boot() {
       renderer.setSize(window.innerWidth, window.innerHeight, false);
     }
   }
+  if (DEV && params.has('eyecam')) Save.data.settings.batCam = 'eye'; // dev: batter's-eye camera
+  if (DEV && params.has('pipon')) Save.data.settings.pip = true; // dev: batters window on (it starts off on phones)
   for (const k of ['volume', 'replays', 'pip', 'scenes', 'quality', 'time', 'batCam']) applySetting(k, Save.data.settings[k]);
   const openSettings = () => ui.showSettings(applySetting);
 
@@ -402,14 +404,15 @@ async function boot() {
     });
   }
   document.getElementById('pause-btn').addEventListener('click', () => pause());
-  // batting camera: behind the batter <-> broadcast (button or C)
+  // batting camera: behind the batter -> batter's eye -> broadcast (button or C)
+  const CAMS = ['behind', 'eye', 'broadcast'], CAM_TAG = { behind: 'BEHIND BATTER', eye: "BATTER'S EYE", broadcast: 'BROADCAST' };
   const toggleCam = () => {
     if (!match || game.paused || theatre.active) return;
-    const v = Save.data.settings.batCam === 'broadcast' ? 'behind' : 'broadcast';
+    const v = CAMS[(CAMS.indexOf(Save.data.settings.batCam) + 1) % CAMS.length];
     Save.data.settings.batCam = v;
     Save.write();
     game.setBatCam(v);
-    ui.camTag(v === 'behind' ? 'BEHIND BATTER' : 'BROADCAST');
+    ui.camTag(CAM_TAG[v]);
   };
   document.getElementById('cam-btn').addEventListener('click', (e) => { e.currentTarget.blur(); toggleCam(); });
   input.on('camera', toggleCam);
@@ -509,6 +512,7 @@ async function boot() {
       if (params.has('stats')) game.stats = [];
       if (params.has('trace')) game.trace = [];
       if (params.has('drop')) game.forceDrop = true; // dev: every catch is dropped
+      if (params.has('shuf')) input.shuf[params.get('shuf') === 'l' ? 'l' : 'r'] = true; // dev: hold a footwork button
       if (params.has('footlog')) game.footLog = [];
       if (params.has('batlog')) game.batLog = [];
       if (params.has('stats')) game.devReviews = [];
@@ -529,6 +533,9 @@ async function boot() {
           game.onAction('bowl');
           tapAt = 0.3 + Math.random() * 1.5;
         } else if (botbowl && game.state === 'runup' && game.timer > tapAt && game.meter && !game.meter.locked) game.onAction('bowl');
+        // &ushot=ground|loft|defend: press that shot button on time when you're batting (dev)
+        if (params.has('urun') && game.state === 'play' && !game.run.active && game.playT > 0.2) game.onAction('run'); // dev: and call a run
+        if (params.has('ushot') && game.state === 'delivery' && !game.shot && game.pred && game.tBall >= game.pred.tContact - 0.2) game.onAction(params.get('ushot'));
         game.update(1 / 60); stadium.update(1 / 60); rig.update(1 / 60); game.fireworks.update(1 / 60);
         if (until && after < 0 && (until === 'whip' ? !!game.pendingRunout : until === 'drop' ? !!game.devDropped : until === 'wkt' ? !!(game.state === 'dead' && game.pendingOutcome && game.pendingOutcome.wicket) : until === 'bdry' ? !!(game.state === 'dead' && game.pendingOutcome && game.pendingOutcome.boundary) : game.state === until)) after = +(params.get('after') || 0) * 60;
         if (after >= 0 && after-- === 0) break;
@@ -675,9 +682,13 @@ async function boot() {
   const _bp = new THREE.Vector3();
   function pipRect() {
     const w = window.innerWidth, h = window.innerHeight;
-    // bottom-centre, between the joystick and the action buttons
-    const pw = Math.round(Math.min(440, Math.max(200, w - 400), w * 0.34));
-    const ph = Math.round(pw / 2.6);
+    // bottom-centre. It's up while the batters run, when only the RUN button is left on screen (the
+    // joystick and shot buttons have gone), so it can be big: on a phone over half the width, up to 40%
+    // of the height
+    let pw = Math.min(560, Math.max(220, w - 260), w * (h <= 480 ? 0.6 : 0.45));
+    let ph = pw / 2.6;
+    if (ph > h * 0.4) { ph = h * 0.4; pw = ph * 2.6; }
+    pw = Math.round(pw); ph = Math.round(ph);
     const low = h - ph - 14, high = h <= 480 ? 8 : 12;
     return { x: Math.round((w - pw) / 2), top: Math.round(low + (high - low) * pipT), w: pw, h: ph, low };
   }

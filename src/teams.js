@@ -58,6 +58,11 @@ function makePlayers(seed) {
       arm: (q() - 0.5) * 0.4,
     };
   }
+  // batting hand from its own random stream (names and looks above are unchanged): about a third left-handed
+  const hq = seeded(seed * 13 + 5);
+  for (const p of players) p.lefty = hq() < 0.32;
+  // and every side has a couple of them in the top order
+  while (players.slice(0, 7).filter((p) => p.lefty).length < 2) players[(hq() * 7) | 0].lefty = true;
   return players;
 }
 

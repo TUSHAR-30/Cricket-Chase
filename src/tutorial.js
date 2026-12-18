@@ -21,7 +21,7 @@ const SCRIPTS = {
   bowl1: {
     balls: 2,
     on: {
-      ball: (t) => t.ui.coach('Drag (or move the mouse) to place the <b>blue marker</b>, pick <b>Straight / Inswing / Outswing</b>, then press <b>BOWL</b>.', '#variations, #bowl-btn'),
+      ball: (t) => t.ui.coach('Click the pitch or tap the <b>pitch pad</b> to place the <b>blue marker</b>, pick <b>Straight / Inswing / Outswing</b>, then press <b>BOWL</b>.', '#variations, #bowl-btn'),
       runup: (t) => t.ui.coach('Tap <b>BOWL</b> again to lock your <b>pace</b>! Higher = faster, but the red zone is less accurate.', '#pace, #bowl-btn'),
       release: (t) => t.ui.coach(null),
     },

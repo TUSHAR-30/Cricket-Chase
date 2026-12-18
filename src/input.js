@@ -4,7 +4,7 @@ export class Input {
     this.canvas = canvas;
     this.keys = new Set();
     this.joy = { x: 0, y: 0, active: false, id: null };
-    this.handlers = { action: () => {}, aimDelta: () => {}, aimHover: () => {}, variation: () => {}, side: () => {}, pause: () => {}, review: () => {}, anyKey: () => {} };
+    this.handlers = { action: () => {}, aimDelta: () => {}, aimHover: () => {}, aimSet: () => {}, aimLeave: () => {}, aimPad: () => {}, variation: () => {}, side: () => {}, pause: () => {}, review: () => {}, anyKey: () => {} };
     this.enabled = { bat: false, bowl: false };
     this.bindKeys();
     this.bindJoystick();
@@ -110,24 +110,49 @@ export class Input {
   }
 
   bindAim() {
+    // the line-and-length pad: touch or click a spot on the small pitch (no finger over the 3D view)
+    const pad = document.getElementById('aim-pad');
+    if (pad) {
+      let pid = null;
+      const at = (e) => {
+        const r = pad.getBoundingClientRect();
+        this.handlers.aimPad(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)));
+      };
+      pad.addEventListener('pointerdown', (e) => {
+        if (!this.enabled.bowl) return;
+        e.preventDefault(); e.stopPropagation();
+        pid = e.pointerId; pad.setPointerCapture(e.pointerId); pad.classList.add('active');
+        at(e);
+      });
+      pad.addEventListener('pointermove', (e) => { if (e.pointerId === pid && this.enabled.bowl) { e.preventDefault(); at(e); } });
+      const up = (e) => { if (e.pointerId === pid) { pid = null; pad.classList.remove('active'); } };
+      pad.addEventListener('pointerup', up);
+      pad.addEventListener('pointercancel', up);
+    }
     let drag = null;
     const c = this.canvas;
+    // Mouse: moving it only shows a faint preview of the marker (aimHover); a click puts the marker
+    // there, holding the button drags it (aimSet). So the cursor can then go to BOWL or the delivery
+    // cards without changing the length. Touch: drag anywhere to nudge the marker (aimDelta).
     c.addEventListener('pointerdown', (e) => {
       if (!this.enabled.bowl) return;
-      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mouse: e.pointerType === 'mouse' };
+      const mouse = e.pointerType === 'mouse';
+      if (mouse && e.button !== 0) return;
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mouse };
       c.setPointerCapture(e.pointerId);
-      if (drag.mouse) this.handlers.aimHover(e.clientX, e.clientY);
+      if (mouse) this.handlers.aimSet(e.clientX, e.clientY);
     });
     c.addEventListener('pointermove', (e) => {
       if (!this.enabled.bowl) return;
       if (drag && e.pointerId === drag.id) {
-        if (drag.mouse) { this.handlers.aimHover(e.clientX, e.clientY); return; }
+        if (drag.mouse) { this.handlers.aimSet(e.clientX, e.clientY); return; }
         this.handlers.aimDelta(e.clientX - drag.x, e.clientY - drag.y);
         drag.x = e.clientX; drag.y = e.clientY;
       } else if (e.pointerType === 'mouse') {
         this.handlers.aimHover(e.clientX, e.clientY);
       }
     });
+    c.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') this.handlers.aimLeave(); });
     const end = (e) => { if (drag && e.pointerId === drag.id) drag = null; };
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);

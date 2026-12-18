@@ -9,7 +9,7 @@ const HAIR = ['#14110f', '#2b1d14', '#4a3222', '#7a5a3a', '#c9a16b', '#3a3a3a', 
 const MISC = ['#f2f2f2', '#1d1d1d', '#e63946', '#f1c40f', '#2ecc71', '#3498db', '#9b59b6', '#e67e22', '#ff6fae', '#16a085', '#ecf0f1'];
 
 /** one seated fan, facing +z; per-vertex part id (0 shirt, 1 skin, 2 hair, 3 trousers) and arm info */
-function personGeometry() {
+function personGeometry(low = false) {
   const parts = [];
   const add = (geo, part, arm = 0, pivot = [0, 0, 0]) => {
     const g = geo.toNonIndexed();
@@ -25,12 +25,13 @@ function personGeometry() {
   add(box(0.42, 0.5, 0.26, 0, 0.33, 0), 0); // torso
   add(box(0.4, 0.13, 0.42, 0, 0.06, 0.13), 3); // thighs on the seat
   add(box(0.36, 0.36, 0.12, 0, -0.14, 0.32), 3); // shins
-  add(new THREE.SphereGeometry(0.125, 7, 5).translate(0, 0.72, 0), 1); // head
-  add(new THREE.SphereGeometry(0.132, 7, 3, 0, Math.PI * 2, 0, Math.PI * 0.42).translate(0, 0.735, -0.008), 2); // hair
+  add(new THREE.SphereGeometry(0.125, low ? 5 : 7, low ? 3 : 5).translate(0, 0.72, 0), 1); // head
+  // hair (phones: none; from the stands' distance the head alone reads)
+  if (!low) add(new THREE.SphereGeometry(0.132, 7, 3, 0, Math.PI * 2, 0, Math.PI * 0.42).translate(0, 0.735, -0.008), 2);
   for (const s of [1, -1]) {
     const pivot = [s * 0.25, 0.55, 0];
-    add(box(0.1, 0.42, 0.1, s * 0.25, 0.55 - 0.21, 0), 0, s, pivot); // sleeve/arm
-    add(box(0.085, 0.12, 0.085, s * 0.25, 0.55 - 0.47, 0), 1, s, pivot); // hand
+    add(box(0.1, low ? 0.52 : 0.42, 0.1, s * 0.25, 0.55 - (low ? 0.26 : 0.21), 0), 0, s, pivot); // sleeve/arm (phones: no separate hand)
+    if (!low) add(box(0.085, 0.12, 0.085, s * 0.25, 0.55 - 0.47, 0), 1, s, pivot); // hand
   }
   const g = mergeGeometries(parts, false);
   for (const p of parts) p.dispose();
@@ -45,7 +46,7 @@ export class Crowd {
       uTime: { value: 0 }, uCheer: { value: 0 }, uWaveAng: { value: 0 }, uWaveAmp: { value: 0 },
       uNight: { value: 0 },
     };
-    const geo = personGeometry();
+    const geo = personGeometry(lowSpec);
     const mat = new THREE.MeshLambertMaterial({ color: '#ffffff' });
     const U = this.uniforms;
     mat.onBeforeCompile = (sh) => {
@@ -84,9 +85,6 @@ export class Crowd {
         .replace('#include <common>', '#include <common>\nvarying vec3 vPart;')
         .replace('vec4 diffuseColor = vec4( diffuse, opacity );', 'vec4 diffuseColor = vec4( diffuse * vPart, opacity );');
     };
-    const mesh = new THREE.InstancedMesh(geo, mat, count);
-    mesh.frustumCulled = false;
-    const shirt = new Float32Array(count * 3), skin = new Float32Array(count * 3), hair = new Float32Array(count * 3), meta = new Float32Array(count * 4);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
     const col = new THREE.Color(), up = new THREE.Vector3(0, 1, 0);
     this.seats = [];
@@ -103,30 +101,45 @@ export class Crowd {
     }
     for (let i = all.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [all[i], all[j]] = [all[j], all[i]]; }
     count = Math.min(count, all.length);
-    for (let i = 0; i < count; i++) {
-      const { a, tier } = all[i];
-      const r = tier.r;
-      p.set(Math.sin(a) * r, tier.y + 0.05, Math.cos(a) * r);
-      q.setFromAxisAngle(up, a + Math.PI);
-      const sc = 0.92 + Math.random() * 0.2;
-      s.set(sc, sc, sc);
-      m.compose(p, q, s);
-      mesh.setMatrixAt(i, m);
-      col.set(SKIN[(Math.random() * SKIN.length) | 0]).toArray(skin, i * 3);
-      col.set(HAIR[(Math.random() * HAIR.length) | 0]).toArray(hair, i * 3);
-      meta[i * 4] = Math.random();
-      meta[i * 4 + 1] = a;
-      meta[i * 4 + 2] = Math.random() < 0.25 ? 1 : Math.random() * 0.7; // a quarter are the noisy ones
-      this.seats.push({ a, r, y: tier.y });
-    }
-    this.shirtAttr = new THREE.InstancedBufferAttribute(shirt, 3);
-    geo.setAttribute('aShirt', this.shirtAttr);
-    geo.setAttribute('aSkin', new THREE.InstancedBufferAttribute(skin, 3));
-    geo.setAttribute('aHair', new THREE.InstancedBufferAttribute(hair, 3));
-    geo.setAttribute('aMeta', new THREE.InstancedBufferAttribute(meta, 4));
-    this.mesh = mesh;
+    const chosen = all.slice(0, count).sort((x, y) => x.a - y.a);
+    // Split round the ground into sections, each its own instanced mesh with a bounding sphere, so the
+    // sections behind the camera or out of shot aren't drawn at all.
+    const SECT = 12;
+    this.sections = [];
     this.count = count;
-    scene.add(mesh);
+    for (let k = 0; k < SECT; k++) {
+      const lo0 = Math.floor((k * count) / SECT), hi0 = Math.floor(((k + 1) * count) / SECT), n = hi0 - lo0;
+      if (!n) continue;
+      const g = new THREE.BufferGeometry();
+      for (const [name, attr] of Object.entries(geo.attributes)) g.setAttribute(name, attr);
+      const shirt = new Float32Array(n * 3), skin = new Float32Array(n * 3), hair = new Float32Array(n * 3), meta = new Float32Array(n * 4);
+      const mesh = new THREE.InstancedMesh(g, mat, n);
+      for (let i = 0; i < n; i++) {
+        const { a, tier } = chosen[lo0 + i];
+        const r = tier.r;
+        p.set(Math.sin(a) * r, tier.y + 0.05, Math.cos(a) * r);
+        q.setFromAxisAngle(up, a + Math.PI);
+        const sc = 0.92 + Math.random() * 0.2;
+        s.set(sc, sc, sc);
+        m.compose(p, q, s);
+        mesh.setMatrixAt(i, m);
+        col.set(SKIN[(Math.random() * SKIN.length) | 0]).toArray(skin, i * 3);
+        col.set(HAIR[(Math.random() * HAIR.length) | 0]).toArray(hair, i * 3);
+        meta[i * 4] = Math.random();
+        meta[i * 4 + 1] = a;
+        meta[i * 4 + 2] = Math.random() < 0.25 ? 1 : Math.random() * 0.7; // a quarter are the noisy ones
+        this.seats.push({ a, r, y: tier.y });
+      }
+      const shirtAttr = new THREE.InstancedBufferAttribute(shirt, 3);
+      g.setAttribute('aShirt', shirtAttr);
+      g.setAttribute('aSkin', new THREE.InstancedBufferAttribute(skin, 3));
+      g.setAttribute('aHair', new THREE.InstancedBufferAttribute(hair, 3));
+      g.setAttribute('aMeta', new THREE.InstancedBufferAttribute(meta, 4));
+      mesh.computeBoundingSphere();
+      mesh.boundingSphere.radius += 2; // room for arms up and fans standing
+      scene.add(mesh);
+      this.sections.push({ mesh, shirtAttr });
+    }
     this.setTeams('#1e5bd8', '#c8202f');
     this.buildFlags(lowSpec ? 40 : 90);
     this.buildBanners(tiers);
@@ -137,16 +150,19 @@ export class Crowd {
 
   /** shirts: lots of home colours, a good block of away colours, the rest random */
   setTeams(home, away) {
-    const col = new THREE.Color(), arr = this.shirtAttr.array;
-    for (let i = 0; i < this.count; i++) {
-      const r = Math.random();
-      const c = r < 0.42 ? home : r < 0.66 ? away : MISC[(Math.random() * MISC.length) | 0];
-      col.set(c);
-      // a little variation so a block of fans doesn't look like a single colour
-      col.offsetHSL(0, 0, (Math.random() - 0.5) * 0.12);
-      col.toArray(arr, i * 3);
+    const col = new THREE.Color();
+    for (const { shirtAttr } of this.sections) {
+      const arr = shirtAttr.array;
+      for (let i = 0; i < shirtAttr.count; i++) {
+        const r = Math.random();
+        const c = r < 0.42 ? home : r < 0.66 ? away : MISC[(Math.random() * MISC.length) | 0];
+        col.set(c);
+        // a little variation so a block of fans doesn't look like a single colour
+        col.offsetHSL(0, 0, (Math.random() - 0.5) * 0.12);
+        col.toArray(arr, i * 3);
+      }
+      shirtAttr.needsUpdate = true;
     }
-    this.shirtAttr.needsUpdate = true;
     if (this.flagMat) {
       this.flagColors = [home, away];
       const fa = this.flagColAttr.array;

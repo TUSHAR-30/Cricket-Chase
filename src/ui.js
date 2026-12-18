@@ -1,6 +1,7 @@
 import { TEAMS } from './teams.js';
 import { LEVELS, BATS, KITS, Save, starRules } from './progress.js';
 import { analysisTab } from './analysis.js';
+import { AIM_PAD } from './constants.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -494,7 +495,8 @@ export class UI {
       const b = document.createElement('button');
       b.className = 'var' + (i === selected ? ' sel' : '');
       b.style.setProperty('--vc', v.color);
-      b.innerHTML = `${pathIcon(v)}<span>${v.label}</span><small>${i + 1}</small>`;
+      b.innerHTML = `${pathIcon(v)}<span class="v-full">${v.label}</span><span class="v-short">${v.short || v.label}</span><small>${i + 1}</small>`;
+      b.title = v.label;
       b.onpointerdown = (e) => { e.stopPropagation(); onSelect(i); };
       el.appendChild(b);
     });
@@ -550,8 +552,17 @@ export class UI {
 
   setAimHint(on) {
     $('aim-hint').classList.toggle('hidden', !on);
+    if (on && !this.aimPadDrawn) { this.aimPadDrawn = true; drawAimPad($('aim-pad-c')); }
+    $('aim-pad').classList.toggle('hidden', !on);
     $('variations').classList.toggle('hidden', !on);
     $('side-btn').classList.toggle('hidden', !on);
+  }
+
+  /** the dot on the line-and-length pad at the current target (world x, z) */
+  setAimPadDot(x, z) {
+    const u = (x - AIM_PAD.xL) / (AIM_PAD.xR - AIM_PAD.xL), v = (z - AIM_PAD.zT) / (AIM_PAD.zB - AIM_PAD.zT);
+    const d = $('aim-pad-dot');
+    d.style.left = `${(u * 100).toFixed(2)}%`; d.style.top = `${(v * 100).toFixed(2)}%`;
   }
 
   setSide(side) {
@@ -638,4 +649,36 @@ export class UI {
     $('settings-btn').onclick = onSettings;
     this.show('pause', true);
   }
+}
+
+/**
+ * The line-and-length pad: the batter's half of the pitch from above, as the bowler looks down it
+ * (batter's stumps at the top, off side on the left), with the length bands named.
+ */
+function drawAimPad(c) {
+  const x = c.getContext('2d'), W = c.width, H = c.height;
+  const X = (wx) => ((wx - AIM_PAD.xL) / (AIM_PAD.xR - AIM_PAD.xL)) * W, Y = (wz) => ((wz - AIM_PAD.zT) / (AIM_PAD.zB - AIM_PAD.zT)) * H;
+  x.clearRect(0, 0, W, H);
+  x.fillStyle = '#2b7a40'; x.fillRect(0, 0, W, H);
+  const pl = X(1.52), pr = X(-1.52);
+  x.fillStyle = '#d9c89c'; x.fillRect(pl, 0, pr - pl, H);
+  const bands = [[10.06, 7.9, 'YORKER'], [7.9, 6, 'FULL'], [6, 4, 'GOOD'], [4, 1.8, 'SHORT'], [1.8, AIM_PAD.zB, 'BOUNCER']];
+  x.textAlign = 'center'; x.textBaseline = 'middle';
+  bands.forEach(([a, b, name], i) => {
+    if (i % 2 === 0) { x.fillStyle = 'rgba(120,90,40,.16)'; x.fillRect(pl, Y(a), pr - pl, Y(b) - Y(a)); }
+    x.fillStyle = 'rgba(60,44,18,.72)'; x.font = `900 ${name.length > 6 ? 22 : 25}px system-ui, sans-serif`;
+    x.fillText(name, W / 2, (Y(a > 9 ? 8.84 : a) + Y(b)) / 2); // the yorker's name below the crease line
+    x.strokeStyle = 'rgba(70,52,22,.25)'; x.lineWidth = 2;
+    x.beginPath(); x.moveTo(pl, Y(b)); x.lineTo(pr, Y(b)); x.stroke();
+  });
+  // creases and the stumps
+  x.strokeStyle = '#fff'; x.lineWidth = 3;
+  x.beginPath(); x.moveTo(pl, Y(8.84)); x.lineTo(pr, Y(8.84)); x.stroke();
+  x.beginPath(); x.moveTo(X(1.32), Y(10.06)); x.lineTo(X(-1.32), Y(10.06)); x.stroke();
+  x.setLineDash([6, 8]); x.strokeStyle = 'rgba(255,255,255,.35)'; x.lineWidth = 2;
+  x.beginPath(); x.moveTo(X(0), Y(10.06)); x.lineTo(X(0), H); x.stroke(); x.setLineDash([]);
+  x.fillStyle = '#fff';
+  for (const s of [-0.11, 0, 0.11]) { x.beginPath(); x.arc(X(s), Y(10.06), 4, 0, Math.PI * 2); x.fill(); }
+  x.font = '900 21px system-ui, sans-serif'; x.lineWidth = 4; x.strokeStyle = 'rgba(0,0,0,.55)'; x.fillStyle = '#fff';
+  for (const [t, u] of [['OFF', 0.16], ['LEG', 0.84]]) { x.strokeText(t, W * u, H - 16); x.fillText(t, W * u, H - 16); }
 }

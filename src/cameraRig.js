@@ -90,6 +90,7 @@ export class CameraRig {
     this.followFrom = null;
     this.fwdMax = 0;
     this.backMax = 0;
+    this.grow = 0;
     this.followTarget = getTarget;
   }
 
@@ -225,9 +226,22 @@ export class CameraRig {
         const hold = clamp(1 - run / 3, 0, 1);
         if (hold > 0) this.targetPos.lerp(o.cam, hold);
       }
+      // From the bowler's end the move grows only as the ball gets away from the pitch: a block or a
+      // dab that stays on the strip (even one rolling down to the bowler, and his throw back) keeps the
+      // tight bowling view, just turning to follow it, with no pulling back and zooming out only to
+      // come straight back in. A shot into the field gets the whole follow within about ten metres.
+      let half = 26; // half the field width kept in view round the ball
+      if (e < 0) {
+        if (!this.followFrom) this.followFrom = { cam: this.pos.clone() };
+        const o = this.followFrom, off = Math.max(Math.abs(b.x) - 3, Math.abs(b.z) - 12.5, 0);
+        this.grow = Math.max(this.grow || 0, smooth(clamp(off / 10, 0, 1)));
+        const g = this.grow;
+        if (g < 1) this.targetPos.lerp(o.cam, 1 - g);
+        half = 5 + 21 * g;
+      }
       const dist = this.targetPos.distanceTo(this.targetLook);
-      // keep roughly 45m of field width in view around the ball
-      const vf = clamp((2 * Math.atan(26 / dist) * 180) / Math.PI, 18, 50);
+      // keep roughly 45m of field width in view around the ball (less while it's still near the bat)
+      const vf = clamp((2 * Math.atan(half / dist) * 180) / Math.PI, e < 0 ? 9 : 18, 50);
       this.targetFov = this.fitFov(vf, vf * 0.8);
       k = 2.8;
       lookK = 6; // the aim keeps up with a fast-moving ball; position and zoom stay smooth

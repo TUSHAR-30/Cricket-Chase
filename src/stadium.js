@@ -16,6 +16,30 @@ function strut(a, b, w, mat) {
   return m;
 }
 
+/**
+ * Merge a static group's meshes into one mesh per material (keeps their places relative to the group):
+ * a lattice tower of dozens of struts and lamps becomes two draw calls. Sprites and the like are kept.
+ */
+function mergeByMaterial(group) {
+  group.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(group.matrixWorld).invert(), rel = new THREE.Matrix4();
+  const byMat = new Map(), old = [];
+  group.traverse((o) => {
+    if (!o.isMesh || o.isInstancedMesh) return;
+    rel.multiplyMatrices(inv, o.matrixWorld);
+    const g = o.geometry.clone().applyMatrix4(rel);
+    if (!byMat.has(o.material)) byMat.set(o.material, []);
+    byMat.get(o.material).push(g);
+    old.push(o);
+  });
+  for (const o of old) { o.removeFromParent(); o.geometry.dispose(); }
+  for (const [mat, list] of byMat) {
+    const m = new THREE.Mesh(mergeGeometries(list, false), mat);
+    for (const g of list) g.dispose();
+    group.add(m);
+  }
+}
+
 function colored(geo, color) {
   const g = geo.toNonIndexed();
   const n = g.attributes.position.count, arr = new Float32Array(n * 3);
@@ -374,7 +398,7 @@ export class Stadium {
     this.scene.add(roof);
 
     // crowd (GPU-animated, see crowd.js)
-    this.crowdFx = new Crowd(this.scene, this.tiers, { count: this.lowSpec ? 3200 : 7000, lowSpec: this.lowSpec });
+    this.crowdFx = new Crowd(this.scene, this.tiers, { count: this.lowSpec ? 2400 : 7000, lowSpec: this.lowSpec });
   }
 
   buildLights() {
@@ -440,6 +464,7 @@ export class Stadium {
       head.add(glow);
       this.glows.push(glow);
       tower.add(head);
+      mergeByMaterial(tower);
       this.scene.add(tower);
       this.towerHeads.push(head);
     }

@@ -9,15 +9,19 @@ const JOINTS = ['hips', 'spine', 'neck', 'shL', 'elL', 'shR', 'elR', 'hipL', 'kn
 const BODY_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.02 });
 
 // ------------------------------------------------------------------ base geometries
+// LOW: while it is set, everything is built as the low-detail copy each character also carries (shown
+// when it is small on screen): fewer segments round every curve, and the tiny details left out
+let LOW = false;
+const lo = (n, min, k = 0.5) => (LOW ? Math.max(min, Math.ceil(n * k)) : n);
 const G = {
-  ball: (r, w = 14, h = 10) => new THREE.SphereGeometry(r, w, h),
-  cap: (r, l, s = 10) => new THREE.CapsuleGeometry(r, l, 4, s),
+  ball: (r, w = 14, h = 10) => new THREE.SphereGeometry(r, lo(w, 6), lo(h, 4)),
+  cap: (r, l, s = 10) => new THREE.CapsuleGeometry(r, l, LOW ? 1 : 4, lo(s, 5, 0.6)),
   box: (x, y, z) => new THREE.BoxGeometry(x, y, z),
-  cyl: (a, b, h, s = 12) => new THREE.CylinderGeometry(a, b, h, s),
-  torus: (r, t, arc = Math.PI * 2) => new THREE.TorusGeometry(r, t, 5, 16, arc),
-  dome: (r, cut) => new THREE.SphereGeometry(r, 16, 10, 0, Math.PI * 2, 0, cut),
+  cyl: (a, b, h, s = 12) => new THREE.CylinderGeometry(a, b, h, lo(s, 6)),
+  torus: (r, t, arc = Math.PI * 2) => new THREE.TorusGeometry(r, t, LOW ? 3 : 5, lo(16, 8), arc),
+  dome: (r, cut) => new THREE.SphereGeometry(r, lo(16, 8), lo(10, 5), 0, Math.PI * 2, 0, cut),
   // a box with rounded edges (indexed, like the others, so it merges with them)
-  rbox: (x, y, z, seg, r) => { let g = new RoundedBoxGeometry(x, y, z, seg, r); g.deleteAttribute('uv'); g.deleteAttribute('normal'); g = mergeVertices(g, 1e-6); g.computeVertexNormals(); return g; },
+  rbox: (x, y, z, seg, r) => { let g = new RoundedBoxGeometry(x, y, z, LOW ? 1 : seg, r); g.deleteAttribute('uv'); g.deleteAttribute('normal'); g = mergeVertices(g, 1e-6); g.computeVertexNormals(); return g; },
 };
 
 const _foot = new THREE.Vector3();
@@ -144,7 +148,7 @@ function bareHand(sx, skin, { curl = 1.15, glove = false, accent = '#ffd23f', po
       const q = [p[0] - sx * Math.sin(th) * l, p[1] - Math.cos(th) * l, p[2] + fan * l];
       const col = glove && j === 1 ? '#e8e8e5' : body; // a padded glove shows its sections
       out.push(seg(p, q, r * (1 - j * 0.08), col));
-      if (j === 2 && !glove) {
+      if (j === 2 && !glove && !LOW) {
         // fingernail on the back of the tip
         const m = [p[0] + (q[0] - p[0]) * 0.6 + sx * Math.cos(th) * r * 0.62, p[1] + (q[1] - p[1]) * 0.6 - Math.sin(th) * r * 0.62, p[2] + (q[2] - p[2]) * 0.6];
         out.push(piece(G.ball(r * 0.62, 8, 6), nail, m, [0, 0, -sx * th], [0.35, 1.2, 0.95]));
@@ -158,7 +162,7 @@ function bareHand(sx, skin, { curl = 1.15, glove = false, accent = '#ffd23f', po
   const tc = point ? 1.9 : 0.6 + 0.4 * curl; // pointing: the thumb folded in over the curled fingers
   const t0 = [-sx * 0.006, -0.036, 0.03], t1 = [-sx * 0.013, -0.067, 0.043], t2 = [-sx * (0.015 + 0.01 * tc), -0.088, 0.041 - 0.003 * tc], t3 = [-sx * (0.017 + 0.016 * tc), -0.104, 0.036 - 0.008 * tc];
   out.push(seg(t0, t1, 0.0125 * k, body), seg(t1, t2, 0.0112 * k, body), seg(t2, t3, 0.0098 * k, body));
-  if (!glove) out.push(piece(G.ball(0.0062, 8, 6), nail, [t2[0] * 0.3 + t3[0] * 0.7 + sx * 0.003, t2[1] * 0.3 + t3[1] * 0.7, t2[2] * 0.3 + t3[2] * 0.7 + 0.005], [0, 0, 0], [0.9, 1.2, 0.4]));
+  if (!glove && !LOW) out.push(piece(G.ball(0.0062, 8, 6), nail, [t2[0] * 0.3 + t3[0] * 0.7 + sx * 0.003, t2[1] * 0.3 + t3[1] * 0.7, t2[2] * 0.3 + t3[2] * 0.7 + 0.005], [0, 0, 0], [0.9, 1.2, 0.4]));
   return out;
 }
 
@@ -200,11 +204,11 @@ function gripHand(sx, { glove, skin, white = '#f7f7f5', palm = '#e6dcc8', accent
       const col = glove && k === 1 ? '#efefec' : body; // the padded stalls show their sections
       out.push(seg(P(phis[k], z), P(phis[k + 1], z), r * (1 - k * 0.07), col));
     }
-    if (!glove) {
+    if (!glove && !LOW) {
       // fingernail on the back of the fingertip, so each finger visibly ends
       const ph = phis[2] * 0.35 + phis[3] * 0.65, rr = r * 0.86;
       out.push(piece(G.ball(rr * 0.62, 8, 6), nail, P(ph, z, R + rr * 0.6), [0, 0, -sx * ph], [0.35, 1.25, 0.95]));
-    } else {
+    } else if (!LOW) {
       // a knuckle pad on each finger stall
       out.push(piece(G.ball(r * 1.04, 8, 6), white, P(-0.05, z, R + 0.001)));
     }
@@ -268,7 +272,7 @@ function shoe(upper, stripe, sole = '#3a3d44', mid = '#dcdcd8') {
     piece(G.cyl(0.044, 0.049, 0.045, 14), upper, [0, SOLE_Y + 0.085, -0.012]), // padded collar round the ankle
     piece(G.box(0.046, 0.01, 0.08), upper, [0, SOLE_Y + 0.076, 0.045], [0.5, 0, 0]), // tongue, rising from the toe to the ankle
   ];
-  for (let i = 0; i < 4; i++) out.push(piece(G.box(0.04, 0.005, 0.006), '#9aa0a8', [0, SOLE_Y + 0.07 + i * 0.009, 0.07 - i * 0.017], [0.5, 0, 0])); // laces
+  if (!LOW) for (let i = 0; i < 4; i++) out.push(piece(G.box(0.04, 0.005, 0.006), '#9aa0a8', [0, SOLE_Y + 0.07 + i * 0.009, 0.07 - i * 0.017], [0.5, 0, 0])); // laces
   for (const x of [-1, 1]) out.push(piece(G.box(0.003, 0.007, 0.085), stripe, [x * 0.046, SOLE_Y + 0.045, zc - 0.01], [0.28, 0, 0])); // side stripes
   return out;
 }
@@ -278,10 +282,17 @@ function shoe(upper, stripe, sole = '#3a3d44', mid = '#dcdcd8') {
 // or light/dark patches where separate balls used to overlap. Hair and beards are shells cut out of
 // the same surface, so they hug the skull instead of hanging over the face like a cap.
 const HEAD_C = new THREE.Vector3(0, 0.14, -0.002);
-let _headGeo = null, _headMesh = null;
-function headGeometry() {
+let _headGeo = null, _headGeoLow = null, _headMesh = null;
+function headGeometry(low = false) {
+  if (low) return _headGeoLow || (_headGeoLow = shapeHead(new THREE.SphereGeometry(0.1, 22, 16)));
   if (_headGeo) return _headGeo;
-  const g = new THREE.SphereGeometry(0.1, 56, 44);
+  _headGeo = shapeHead(new THREE.SphereGeometry(0.1, 56, 44));
+  _headMesh = new THREE.Mesh(_headGeo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  _headMesh.updateMatrixWorld();
+  return _headGeo;
+}
+/** a sphere reshaped into the head: skull, cheeks, jaw and chin */
+function shapeHead(g) {
   const pa = g.attributes.position, v = new THREE.Vector3(), dir = new Float32Array(pa.count * 3);
   for (let i = 0; i < pa.count; i++) {
     v.fromBufferAttribute(pa, i).normalize();
@@ -309,9 +320,6 @@ function headGeometry() {
   g.deleteAttribute('uv');
   g.setAttribute('dir', new THREE.BufferAttribute(dir, 3));
   g.computeVertexNormals();
-  _headGeo = g;
-  _headMesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
-  _headMesh.updateMatrixWorld();
   return g;
 }
 const _ray = new THREE.Raycaster(), _ro = new THREE.Vector3(), _rd = new THREE.Vector3(0, 0, -1);
@@ -332,7 +340,7 @@ const hairM = (n) => n.y - (n.z > 0 ? -0.02 + 0.5 * n.z ** 1.3 : -0.02 + 0.55 * 
 const beardM = (n) => Math.min(-0.2 - 0.16 * Math.max(0, n.z) ** 2 - n.y, n.z + 0.3);
 /** the head in skin with the hair and beard painted on, soft-edged (vertex colours) */
 function headPainted(skin, hair, beard, hasHair) {
-  const g = headGeometry().clone();
+  const g = headGeometry(LOW).clone();
   const D = g.attributes.dir, n = new THREE.Vector3(), cs = new THREE.Color(skin), ch = new THREE.Color(hair);
   const cb = new THREE.Color(hair).lerp(cs, 0.3), c = new THREE.Color(), col = new Float32Array(D.count * 3);
   for (let i = 0; i < D.count; i++) {
@@ -349,7 +357,7 @@ function headPainted(skin, hair, beard, hasHair) {
 }
 /** hair volume: the scalp inside the painted hairline, pushed out (thicker on top) */
 function hairShell(off, offTop) {
-  const src = headGeometry();
+  const src = headGeometry(LOW);
   const P = src.attributes.position, N = src.attributes.normal, D = src.attributes.dir, idx = src.index.array;
   const pos = [], nrm = [], n = new THREE.Vector3();
   for (let i = 0; i < idx.length; i += 3) {
@@ -374,7 +382,7 @@ const _cq = new THREE.Quaternion(), _ce = new THREE.Euler(), _cd = new THREE.Vec
 function cone(a, b, r0, r1, color, sz = 1) {
   _cd.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
   const len = _cd.length();
-  const g = new THREE.CylinderGeometry(r1, r0, len, 12);
+  const g = new THREE.CylinderGeometry(r1, r0, len, lo(12, 6));
   g.scale(1, 1, sz);
   _cq.setFromUnitVectors(_hu, _cd.normalize());
   _ce.setFromQuaternion(_cq);
@@ -391,7 +399,7 @@ function cone(a, b, r0, r1, color, sz = 1) {
  */
 function helmet(gear, badge) {
   const out = [], hy = HEAD_C.y, cz = -0.006, cy = hy + 0.006;
-  const A = [0.104, 0.124, 0.12], M = 40, N = 12;
+  const A = [0.104, 0.124, 0.12], M = LOW ? 16 : 40, N = LOW ? 6 : 12;
   const limit = (az) => 1.2 + 0.85 * (1 - Math.cos(az)) / 2 + 0.22 * Math.sin(az) ** 2;
   const P = (az, phi, k = 1) => [A[0] * k * Math.sin(phi) * Math.sin(az), cy + A[1] * k * Math.cos(phi), cz + A[2] * k * Math.sin(phi) * Math.cos(az)];
   const rows = (k) => Array.from({ length: N + 1 }, (_, i) => Array.from({ length: M + 1 }, (_, j) => { const az = (j / M) * Math.PI * 2; return P(az, (i / N) * limit(az), k); }));
@@ -402,8 +410,9 @@ function helmet(gear, badge) {
   for (let j = 0; j < M; j++) out.push(seg(rim[j], rim[j + 1], 0.0055, '#202228'));
   // peak: out from the front of the rim, curving round with it
   const pk = [], pk2 = [];
-  for (let j = -10; j <= 10; j++) {
-    const az = (j / 10) * 1.05, r0 = P(az, limit(az), 1.0), w = 0.05 * Math.cos(az * 1.2) + 0.008;
+  const PK = LOW ? 4 : 10;
+  for (let j = -PK; j <= PK; j++) {
+    const az = (j / PK) * 1.05, r0 = P(az, limit(az), 1.0), w = 0.05 * Math.cos(az * 1.2) + 0.008;
     const o = [r0[0] + Math.sin(az) * w, r0[1] - 0.012 * (w / 0.058), r0[2] + Math.cos(az) * w];
     pk.push([r0, o]); pk2.push([[r0[0], r0[1] - 0.004, r0[2]], [o[0], o[1] - 0.004, o[2]]]);
   }
@@ -414,7 +423,8 @@ function helmet(gear, badge) {
   const bar = (y, rz, rx, az0) => {
     const pts = [];
     for (let j = 0; j <= 14; j++) { const az = -az0 + (2 * az0 * j) / 14; pts.push([rx * Math.sin(az), y, -0.002 + rz * Math.cos(az)]); }
-    for (let j = 0; j < 14; j++) out.push(seg(pts[j], pts[j + 1], 0.0048, steel));
+    const st = LOW ? 7 : 1; // low detail: each bar in two straight pieces
+    for (let j = 0; j < 14; j += st) out.push(seg(pts[j], pts[j + st], 0.0048, steel));
     return pts;
   };
   const b1 = bar(hy - 0.018, 0.142, 0.106, 1.42), b2 = bar(hy - 0.054, 0.138, 0.1, 1.38), b3 = bar(hy - 0.086, 0.116, 0.088, 1.3);
@@ -488,10 +498,11 @@ function batGeometry({ willow, grip, sticker = '#151515', stickerHi = '#c9ccd2' 
     return 0.036 + 0.026 * peak; // depth from the face to the spine
   };
   const ys = [];
-  for (let k = 0; k <= 8; k++) ys.push(Y0 - (0.06 * k) / 8);
-  for (let k = 1; k <= 16; k++) ys.push(Y0 - 0.06 - ((Y0 - 0.06 - Y1 - 0.012) * k) / 16);
+  const NS = LOW ? 3 : 8, NB = LOW ? 6 : 16; // stations down the shoulders and the blade
+  for (let k = 0; k <= NS; k++) ys.push(Y0 - (0.06 * k) / NS);
+  for (let k = 1; k <= NB; k++) ys.push(Y0 - 0.06 - ((Y0 - 0.06 - Y1 - 0.012) * k) / NB);
   ys.push(Y1 + 0.006, Y1);
-  const K = 14;
+  const K = LOW ? 6 : 14;
   const hull = ys.map((y) => {
     const w = halfW(y), e = Math.min(edge(y), spine(y)), D = spine(y);
     const pts = [[w, y, F], [w * 1.0, y, F - e * 0.55], [w * 0.95, y, F - e]];
@@ -515,7 +526,7 @@ function batGeometry({ willow, grip, sticker = '#151515', stickerHi = '#c9ccd2' 
   out.push(piece(G.cyl(0.0172, 0.0172, 0.03, 14), '#e8e2d2', [0, -0.205, -0.001])); // binding
   out.push(piece(G.cyl(0.0185, 0.0178, 0.215, 16), grip, [0, -0.0525, 0]));
   const rib = '#' + new THREE.Color(grip).multiplyScalar(0.72).getHexString();
-  for (let k = 0; k < 9; k++) out.push(piece(G.cyl(0.0189, 0.0189, 0.004, 16), rib, [0, -0.15 + k * 0.024, 0]));
+  if (!LOW) for (let k = 0; k < 9; k++) out.push(piece(G.cyl(0.0189, 0.0189, 0.004, 16), rib, [0, -0.15 + k * 0.024, 0]));
   out.push(piece(G.ball(0.0185, 14, 8), grip, [0, 0.055, 0], [0, 0, 0], [1, 0.45, 1])); // end of the grip
   out.push(piece(G.cyl(0.0195, 0.0185, 0.008, 16), rib, [0, -0.16, 0])); // grip collar
   // splice: the V of the handle running into the back of the blade
@@ -1227,7 +1238,39 @@ const CLIPS = {
 /** every animation clip name (the dev character viewer lists them) */
 export const CLIP_NAMES = Object.keys(CLIPS);
 
+const _lodP = new THREE.Vector3();
 export class Humanoid {
+  /** every live character, for the detail switch; config: lowShadows = low-detail copies cast shadows */
+  static all = new Set();
+  static config = { lowShadows: true };
+
+  /**
+   * Show each character in full detail only when it is big enough on screen for the detail to show
+   * (minPx: its height in pixels), else its low-detail copy. Hysteresis keeps it from flickering.
+   */
+  static updateDetail(camera, screenH, minPx = 110) {
+    const k = screenH / (2 * Math.tan((camera.fov * Math.PI) / 360));
+    for (const h of Humanoid.all) {
+      h.j.hips.getWorldPosition(_lodP);
+      const d = Math.max(0.1, _lodP.distanceTo(camera.position));
+      const px = (1.8 * h.root.scale.y * k) / d;
+      h.setDetail(px > minPx * (h.detailHi ? 0.8 : 1));
+    }
+  }
+
+  /** whether the low-detail copies cast shadows (also for characters made later) */
+  static setLowShadows(on) {
+    Humanoid.config.lowShadows = on;
+    for (const h of Humanoid.all) for (const m of h.lodLo) m.castShadow = on;
+  }
+
+  setDetail(hi) {
+    if (hi === this.detailHi) return;
+    this.detailHi = hi;
+    for (const m of this.lodHi) m.visible = hi;
+    for (const m of this.lodLo) m.visible = !hi;
+  }
+
   /**
    * opts: { shirt, secondary, trousers, skin, head: 'helmet'|'cap'|'hat'|'none', gearColor, hatColor,
    *         pads, gloves, bat, keeper, umpire, longSleeve, batColor, gripColor, stickerColor, stickerHi, gloveColor,
@@ -1237,9 +1280,8 @@ export class Humanoid {
     this.o = o;
     const look = o.look || {};
     this.root = new THREE.Group();
+    this.root.userData.humanoid = true;
     const J = (this.j = {});
-    const parts = {};
-    const add = (joint, geo) => (parts[joint] = parts[joint] || []).push(geo);
 
     const skin = o.skin || '#c58c5c';
     const skinDark = '#' + new THREE.Color(skin).multiplyScalar(0.82).getHexString();
@@ -1266,13 +1308,6 @@ export class Humanoid {
       g('kn' + side, hip, 0, -0.44, 0);
     }
 
-    // ---- pelvis & torso
-    add('hips', piece(G.ball(0.16, 12, 8), trousers, [0, 0.01, 0], [0, 0, 0], [1.05 * width, 0.72, 0.72]));
-    add('hips', piece(G.cyl(0.152 * width, 0.152 * width, 0.035, 14), '#1d1d1d', [0, 0.075, 0], [0, 0, 0], [1, 1, 0.72]));
-    add('spine', piece(G.ball(0.072, 10, 8), shirt, [0.19 * width, 0.44, 0]));
-    add('spine', piece(G.ball(0.072, 10, 8), shirt, [-0.19 * width, 0.44, 0]));
-    if (!o.plainShirt) add('spine', piece(G.torus(0.068, 0.016), sec, [0, 0.545, 0.008], [Math.PI / 2, 0, 0], [1, 0.85, 1]));
-
     // jersey (own textured mesh)
     this.jerseyCanvas = document.createElement('canvas');
     this.jerseyCanvas.width = 256;
@@ -1288,133 +1323,165 @@ export class Humanoid {
     this.torso.castShadow = true;
     spine.add(this.torso);
 
-    // ---- head
-    const hy = 0.14;
-    add('neck', piece(G.cyl(0.045, 0.052, 0.12, 10), skin, [0, 0.03, 0]));
-    const fz = (x, y) => faceZ(x, y) + HEAD_C.z; // front of the face, neck space (y relative to the head centre)
-    const hair = look.hair || 'short';
-    const hasHair = o.head !== 'helmet' && hair !== 'bald';
-    add('neck', headPainted(skin, hairC, !!look.beard, hasHair));
-    const lid = '#' + new THREE.Color(skin).multiplyScalar(0.88).getHexString();
-    const lipC = '#' + new THREE.Color(skin).lerp(new THREE.Color('#8a4a42'), 0.32).getHexString();
-    const browC = '#' + new THREE.Color(hairC).lerp(new THREE.Color(skin), 0.15).getHexString();
-    // ears, close to the head
-    for (const sx of [1, -1]) add('neck', piece(G.ball(0.019, 10, 8), skin, [sx * 0.086, hy - 0.006, -0.01], [0, sx * 0.35, 0], [0.4, 1.15, 0.8]));
-    // eyes set into the sockets: almond whites, dark irises, upper lids; thin brows
-    for (const sx of [1, -1]) {
-      const ex = sx * 0.031, ey = 0.014, ez = fz(ex, ey);
-      add('neck', piece(G.ball(0.0105, 12, 8), '#ece6dc', [ex, hy + ey, ez - 0.003], [0, 0, 0], [1.3, 0.68, 0.5]));
-      add('neck', piece(G.ball(0.0066, 10, 8), '#2b1b12', [ex, hy + ey - 0.0005, ez - 0.0006], [0, 0, 0], [1, 1, 0.55]));
-      add('neck', piece(new THREE.SphereGeometry(0.0118, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), lid, [ex, hy + ey + 0.0032, ez - 0.0042], [-0.2, 0, 0], [1.25, 0.42, 0.55]));
-      const by = 0.033;
-      add('neck', seg([sx * 0.017, hy + by, fz(sx * 0.017, by) + 0.0006], [sx * 0.045, hy + by + 0.002, fz(sx * 0.045, by) + 0.0002], 0.0026, browC));
-    }
-    // nose: a bridge widening down to the tip, and the wings either side of it
-    const nz0 = fz(0, 0.022), nzT = fz(0, -0.016);
-    add('neck', cone([0, hy + 0.022, nz0 - 0.004], [0, hy - 0.011, nzT + 0.006], 0.0058, 0.0098, skin, 0.75));
-    add('neck', piece(G.ball(0.0092, 10, 8), skin, [0, hy - 0.014, nzT + 0.006], [0, 0, 0], [1.15, 0.88, 0.85]));
-    for (const sx of [1, -1]) add('neck', piece(G.ball(0.0072, 8, 6), skin, [sx * 0.0115, hy - 0.017, nzT + 0.0005], [0, 0, 0], [1, 0.8, 1]));
-    // mouth: a thin upper lip, a fuller lower lip, a dark line between
-    const mz = fz(0, -0.046);
-    add('neck', piece(G.ball(0.0125, 12, 8), lipC, [0, hy - 0.0425, mz - 0.0035], [0, 0, 0], [1.15, 0.26, 0.45]));
-    add('neck', piece(G.ball(0.0115, 12, 8), lipC, [0, hy - 0.0505, mz - 0.0035], [0, 0, 0], [1.05, 0.36, 0.5]));
-    add('neck', piece(G.box(0.024, 0.0012, 0.003), '#4a2a24', [0, hy - 0.0465, mz - 0.0004]));
-    if (look.shades && o.head !== 'helmet') {
-      for (const sx of [1, -1]) add('neck', piece(G.box(0.032, 0.02, 0.006), '#0c0c10', [sx * 0.031, hy + 0.015, fz(sx * 0.031, 0.015) + 0.006]));
-      add('neck', piece(G.box(0.17, 0.005, 0.005), '#0c0c10', [0, hy + 0.024, fz(0, 0.024) + 0.005]));
-    }
-    if (hasHair) {
-      // hair volume only where nothing covers it (under a cap or hat the hair is just painted on)
-      if (!o.head || o.head === 'none') add('neck', piece(hairShell(0.003, hair === 'short' || hair === 'spiky' ? 0.01 : 0.007), hairC));
-      if (hair === 'spiky' && (!o.head || o.head === 'none')) for (let k = 0; k < 5; k++) add('neck', piece(G.cyl(0, 0.024, 0.05, 5), hairC, [(k - 2) * 0.028, hy + 0.112, -0.01 + (k % 2) * 0.025], [-0.3, 0, (k - 2) * 0.2]));
-      if (hair === 'bun' && o.head !== 'hat') add('neck', piece(G.ball(0.04, 10, 8), hairC, [0, hy + 0.07, -0.1]));
-      if (hair === 'long') add('neck', piece(G.ball(0.088, 12, 8), hairC, [0, hy - 0.04, -0.045], [0, 0, 0], [0.98, 1.05, 0.72]));
-    }
+    // the body is built twice: in full detail, and as a low-detail copy (LOW) for when the character
+    // is small on screen; both hang off the same joints and one of them is shown (setDetail)
+    const build = (low) => {
+      LOW = low;
+      const parts = {};
+      const add = (joint, geo) => (parts[joint] = parts[joint] || []).push(geo);
+      // ---- pelvis & torso
+      add('hips', piece(G.ball(0.16, 12, 8), trousers, [0, 0.01, 0], [0, 0, 0], [1.05 * width, 0.72, 0.72]));
+      add('hips', piece(G.cyl(0.152 * width, 0.152 * width, 0.035, 14), '#1d1d1d', [0, 0.075, 0], [0, 0, 0], [1, 1, 0.72]));
+      add('spine', piece(G.ball(0.072, 10, 8), shirt, [0.19 * width, 0.44, 0]));
+      add('spine', piece(G.ball(0.072, 10, 8), shirt, [-0.19 * width, 0.44, 0]));
+      if (!o.plainShirt) add('spine', piece(G.torus(0.068, 0.016), sec, [0, 0.545, 0.008], [Math.PI / 2, 0, 0], [1, 0.85, 1]));
 
-    if (o.head === 'helmet') {
-      for (const g of helmet(gear, sec)) add('neck', g);
-    } else if (o.head === 'cap') {
-      // a fitted cap: crown hugging the skull, a curved peak over the eyes, a button on top
-      add('neck', piece(G.dome(0.1, Math.PI * 0.5), gear, [0, hy + 0.026, -0.004], [-0.14, 0, 0], [0.96, 0.86, 1.07]));
-      add('neck', piece(new THREE.CylinderGeometry(0.082, 0.082, 0.006, 20, 1, false, -Math.PI / 2, Math.PI), gear, [0, hy + 0.04, 0.062], [0.12, 0, 0], [0.95, 1, 0.85]));
-      add('neck', piece(G.ball(0.008, 6, 4), gear, [0, hy + 0.11, -0.012]));
-    } else if (o.head === 'hat') {
-      const hc = o.hatColor || '#f2ecd8';
-      add('neck', piece(G.cyl(0.2, 0.2, 0.014, 20), hc, [0, hy + 0.055, 0]));
-      add('neck', piece(G.cyl(0.1, 0.118, 0.1, 16), hc, [0, hy + 0.1, 0]));
-      add('neck', piece(G.cyl(0.119, 0.119, 0.02, 16), o.umpire ? '#222222' : sec, [0, hy + 0.07, 0]));
-    }
-
-    // ---- arms
-    const sleeve = look.longSleeve || o.longSleeve;
-    for (const side of ['L', 'R']) {
-      add('sh' + side, piece(G.cap(0.056, 0.07), shirt, [0, -0.055, 0]));
-      add('sh' + side, piece(G.cap(0.046, 0.19), sleeve ? shirt : skin, [0, -0.16, 0]));
-      if (!sleeve && !o.plainShirt) add('sh' + side, piece(G.torus(0.054, 0.01), sec, [0, -0.115, 0], [Math.PI / 2, 0, 0]));
-      add('el' + side, piece(G.cap(0.041, 0.18), sleeve ? shirt : skin, [0, -0.13, 0]));
-      if (look.bands && !o.gloves && !o.keeper) add('el' + side, piece(G.cyl(0.047, 0.047, 0.045, 10), sec, [0, -0.23, 0]));
-      if (o.gloves && !o.keeper) {
-        // batting-glove gauntlet: on the end of the forearm (it follows the arm, not the bent wrist)
-        const accent = o.gloveColor || sec;
-        add('el' + side, piece(G.cyl(0.05, 0.046, 0.08, 14), '#f7f7f5', [0, -0.232, 0]));
-        add('el' + side, piece(G.cyl(0.052, 0.052, 0.024, 14), accent, [0, -0.222, 0]));
+      // ---- head
+      const hy = 0.14;
+      add('neck', piece(G.cyl(0.045, 0.052, 0.12, 10), skin, [0, 0.03, 0]));
+      const fz = (x, y) => faceZ(x, y) + HEAD_C.z; // front of the face, neck space (y relative to the head centre)
+      const hair = look.hair || 'short';
+      const hasHair = o.head !== 'helmet' && hair !== 'bald';
+      add('neck', headPainted(skin, hairC, !!look.beard, hasHair));
+      const lid = '#' + new THREE.Color(skin).multiplyScalar(0.88).getHexString();
+      const lipC = '#' + new THREE.Color(skin).lerp(new THREE.Color('#8a4a42'), 0.32).getHexString();
+      const browC = '#' + new THREE.Color(hairC).lerp(new THREE.Color(skin), 0.15).getHexString();
+      // ears, close to the head
+      for (const sx of [1, -1]) add('neck', piece(G.ball(0.019, 10, 8), skin, [sx * 0.086, hy - 0.006, -0.01], [0, sx * 0.35, 0], [0.4, 1.15, 0.8]));
+      // eyes set into the sockets: almond whites, dark irises, upper lids; thin brows
+      for (const sx of [1, -1]) {
+        const ex = sx * 0.031, ey = 0.014, ez = fz(ex, ey);
+        add('neck', piece(G.ball(0.0105, 12, 8), '#ece6dc', [ex, hy + ey, ez - 0.003], [0, 0, 0], [1.3, 0.68, 0.5]));
+        add('neck', piece(G.ball(0.0066, 10, 8), '#2b1b12', [ex, hy + ey - 0.0005, ez - 0.0006], [0, 0, 0], [1, 1, 0.55]));
+        if (!LOW) add('neck', piece(new THREE.SphereGeometry(0.0118, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), lid, [ex, hy + ey + 0.0032, ez - 0.0042], [-0.2, 0, 0], [1.25, 0.42, 0.55]));
+        const by = 0.033;
+        if (!LOW) add('neck', seg([sx * 0.017, hy + by, fz(sx * 0.017, by) + 0.0006], [sx * 0.045, hy + by + 0.002, fz(sx * 0.045, by) + 0.0002], 0.0026, browC));
       }
-      const hand = 'hand' + side;
-      // Hand space: -y runs on from the forearm to the fingers, +z is the thumb side, the back of the
-      // hand faces outward (sx) and the palm in towards the body.
-      const sx = side === 'L' ? 1 : -1;
-      const gl = (geo, col, p, r, sc) => add(hand, piece(geo, col, p, r, sc));
-      if (o.keeper) {
-        for (const g of keeperGlove(sx, gear)) add(hand, g);
-      } else if (o.bat) {
-        // batters: hands closed round the handle, in batting gloves or bare; the top hand also has a
-        // relaxed version for when it lets go of the bat (shown instead of an empty fist)
-        const accent = o.gloveColor || sec;
-        for (const g of gripHand(sx, { glove: !!o.gloves, skin, accent })) add(hand, g);
-        if (side === 'L') for (const g of bareHand(sx, skin, { glove: !!o.gloves, accent, curl: 0.9 })) add('handLfree', g);
-      } else {
-        for (const g of bareHand(sx, skin, { glove: !!o.gloves, accent: o.gloveColor || sec, curl: o.umpire ? 0.7 : 1 })) add(hand, g);
-        // the umpire's right hand also comes as a pointing finger, shown for the out signal
-        if (o.umpire && side === 'R') for (const g of bareHand(sx, skin, { point: true })) add('handRpoint', g);
+      // nose: a bridge widening down to the tip, and the wings either side of it
+      const nz0 = fz(0, 0.022), nzT = fz(0, -0.016);
+      add('neck', cone([0, hy + 0.022, nz0 - 0.004], [0, hy - 0.011, nzT + 0.006], 0.0058, 0.0098, skin, 0.75));
+      add('neck', piece(G.ball(0.0092, 10, 8), skin, [0, hy - 0.014, nzT + 0.006], [0, 0, 0], [1.15, 0.88, 0.85]));
+      if (!LOW) for (const sx of [1, -1]) add('neck', piece(G.ball(0.0072, 8, 6), skin, [sx * 0.0115, hy - 0.017, nzT + 0.0005], [0, 0, 0], [1, 0.8, 1]));
+      // mouth: a thin upper lip, a fuller lower lip, a dark line between
+      const mz = fz(0, -0.046);
+      add('neck', piece(G.ball(0.0125, 12, 8), lipC, [0, hy - 0.0425, mz - 0.0035], [0, 0, 0], [1.15, 0.26, 0.45]));
+      add('neck', piece(G.ball(0.0115, 12, 8), lipC, [0, hy - 0.0505, mz - 0.0035], [0, 0, 0], [1.05, 0.36, 0.5]));
+      if (!LOW) add('neck', piece(G.box(0.024, 0.0012, 0.003), '#4a2a24', [0, hy - 0.0465, mz - 0.0004]));
+      if (look.shades && o.head !== 'helmet') {
+        for (const sx of [1, -1]) add('neck', piece(G.box(0.032, 0.02, 0.006), '#0c0c10', [sx * 0.031, hy + 0.015, fz(sx * 0.031, 0.015) + 0.006]));
+        add('neck', piece(G.box(0.17, 0.005, 0.005), '#0c0c10', [0, hy + 0.024, fz(0, 0.024) + 0.005]));
       }
-    }
-
-    // ---- legs
-    for (const side of ['L', 'R']) {
-      add('hip' + side, piece(G.cap(0.076, 0.28), trousers, [0, -0.2, 0]));
-      const kn = 'kn' + side;
-      add(kn, piece(G.cap(0.058, 0.3), trousers, [0, -0.2, 0]));
-      if (o.pads) {
-        add(kn, piece(G.box(0.165, 0.46, 0.085), '#f6f6f4', [0, -0.2, 0.055]));
-        add(kn, piece(G.cyl(0.055, 0.055, 0.17, 10), '#f6f6f4', [0, 0.02, 0.06], [0, 0, Math.PI / 2]));
-        for (const x of [-0.045, 0, 0.045]) add(kn, piece(G.box(0.012, 0.4, 0.014), '#d9d9d6', [x, -0.21, 0.1]));
-        add(kn, piece(G.box(0.17, 0.025, 0.09), gear, [0, -0.1, 0.06]));
+      if (hasHair) {
+        // hair volume only where nothing covers it (under a cap or hat the hair is just painted on)
+        if (!o.head || o.head === 'none') add('neck', piece(hairShell(0.003, hair === 'short' || hair === 'spiky' ? 0.01 : 0.007), hairC));
+        if (hair === 'spiky' && (!o.head || o.head === 'none')) for (let k = 0; k < 5; k++) add('neck', piece(G.cyl(0, 0.024, 0.05, 5), hairC, [(k - 2) * 0.028, hy + 0.112, -0.01 + (k % 2) * 0.025], [-0.3, 0, (k - 2) * 0.2]));
+        if (hair === 'bun' && o.head !== 'hat') add('neck', piece(G.ball(0.04, 10, 8), hairC, [0, hy + 0.07, -0.1]));
+        if (hair === 'long') add('neck', piece(G.ball(0.088, 12, 8), hairC, [0, hy - 0.04, -0.045], [0, 0, 0], [0.98, 1.05, 0.72]));
       }
-      for (const g of o.umpire ? shoe('#1e1f22', '#3a3c42', '#151618', '#2a2b2e') : shoe('#f3f3f1', sec)) add(kn, g);
-    }
 
-    // ---- merge each joint's parts into one mesh (keeps draw calls low on phones)
-    this.meshes = [];
-    for (const [joint, list] of Object.entries(parts)) {
+      if (o.head === 'helmet') {
+        for (const g of helmet(gear, sec)) add('neck', g);
+      } else if (o.head === 'cap') {
+        // a fitted cap: crown hugging the skull, a curved peak over the eyes, a button on top
+        add('neck', piece(G.dome(0.1, Math.PI * 0.5), gear, [0, hy + 0.026, -0.004], [-0.14, 0, 0], [0.96, 0.86, 1.07]));
+        add('neck', piece(new THREE.CylinderGeometry(0.082, 0.082, 0.006, 20, 1, false, -Math.PI / 2, Math.PI), gear, [0, hy + 0.04, 0.062], [0.12, 0, 0], [0.95, 1, 0.85]));
+        add('neck', piece(G.ball(0.008, 6, 4), gear, [0, hy + 0.11, -0.012]));
+      } else if (o.head === 'hat') {
+        const hc = o.hatColor || '#f2ecd8';
+        add('neck', piece(G.cyl(0.2, 0.2, 0.014, 20), hc, [0, hy + 0.055, 0]));
+        add('neck', piece(G.cyl(0.1, 0.118, 0.1, 16), hc, [0, hy + 0.1, 0]));
+        add('neck', piece(G.cyl(0.119, 0.119, 0.02, 16), o.umpire ? '#222222' : sec, [0, hy + 0.07, 0]));
+      }
+
+      // ---- arms
+      const sleeve = look.longSleeve || o.longSleeve;
+      for (const side of ['L', 'R']) {
+        add('sh' + side, piece(G.cap(0.056, 0.07), shirt, [0, -0.055, 0]));
+        add('sh' + side, piece(G.cap(0.046, 0.19), sleeve ? shirt : skin, [0, -0.16, 0]));
+        if (!sleeve && !o.plainShirt) add('sh' + side, piece(G.torus(0.054, 0.01), sec, [0, -0.115, 0], [Math.PI / 2, 0, 0]));
+        add('el' + side, piece(G.cap(0.041, 0.18), sleeve ? shirt : skin, [0, -0.13, 0]));
+        if (look.bands && !o.gloves && !o.keeper) add('el' + side, piece(G.cyl(0.047, 0.047, 0.045, 10), sec, [0, -0.23, 0]));
+        if (o.gloves && !o.keeper) {
+          // batting-glove gauntlet: on the end of the forearm (it follows the arm, not the bent wrist)
+          const accent = o.gloveColor || sec;
+          add('el' + side, piece(G.cyl(0.05, 0.046, 0.08, 14), '#f7f7f5', [0, -0.232, 0]));
+          add('el' + side, piece(G.cyl(0.052, 0.052, 0.024, 14), accent, [0, -0.222, 0]));
+        }
+        const hand = 'hand' + side;
+        // Hand space: -y runs on from the forearm to the fingers, +z is the thumb side, the back of the
+        // hand faces outward (sx) and the palm in towards the body.
+        const sx = side === 'L' ? 1 : -1;
+        const gl = (geo, col, p, r, sc) => add(hand, piece(geo, col, p, r, sc));
+        if (o.keeper) {
+          for (const g of keeperGlove(sx, gear)) add(hand, g);
+        } else if (o.bat) {
+          // batters: hands closed round the handle, in batting gloves or bare; the top hand also has a
+          // relaxed version for when it lets go of the bat (shown instead of an empty fist)
+          const accent = o.gloveColor || sec;
+          for (const g of gripHand(sx, { glove: !!o.gloves, skin, accent })) add(hand, g);
+          if (side === 'L') for (const g of bareHand(sx, skin, { glove: !!o.gloves, accent, curl: 0.9 })) add('handLfree', g);
+        } else {
+          for (const g of bareHand(sx, skin, { glove: !!o.gloves, accent: o.gloveColor || sec, curl: o.umpire ? 0.7 : 1 })) add(hand, g);
+          // the umpire's right hand also comes as a pointing finger, shown for the out signal
+          if (o.umpire && side === 'R') for (const g of bareHand(sx, skin, { point: true })) add('handRpoint', g);
+        }
+      }
+
+      // ---- legs
+      for (const side of ['L', 'R']) {
+        add('hip' + side, piece(G.cap(0.076, 0.28), trousers, [0, -0.2, 0]));
+        const kn = 'kn' + side;
+        add(kn, piece(G.cap(0.058, 0.3), trousers, [0, -0.2, 0]));
+        if (o.pads) {
+          add(kn, piece(G.box(0.165, 0.46, 0.085), '#f6f6f4', [0, -0.2, 0.055]));
+          add(kn, piece(G.cyl(0.055, 0.055, 0.17, 10), '#f6f6f4', [0, 0.02, 0.06], [0, 0, Math.PI / 2]));
+          for (const x of [-0.045, 0, 0.045]) add(kn, piece(G.box(0.012, 0.4, 0.014), '#d9d9d6', [x, -0.21, 0.1]));
+          add(kn, piece(G.box(0.17, 0.025, 0.09), gear, [0, -0.1, 0.06]));
+        }
+        for (const g of o.umpire ? shoe('#1e1f22', '#3a3c42', '#151618', '#2a2b2e') : shoe('#f3f3f1', sec)) add(kn, g);
+      }
+      LOW = false;
+      return parts;
+    };
+    // ---- merge each joint's parts into one mesh per detail level (keeps draw calls low on phones).
+    // Full detail: one mesh per part, in a group on its joint. Low detail: every part (and the bat) in a
+    // single skinned mesh whose bones are those same groups, so a far-off character is one draw call
+    // and still moves with its joints. The hand variants (top hand gripping or free, the umpire's open
+    // or pointing hand) are switched by their group's scale, so the replay recorders carry it.
+    const hiParts = build(false), loParts = build(true);
+    this.meshes = []; this.lodHi = []; this.lodLo = [];
+    const merged = (list) => {
       for (const p of list) if (p.attributes.uv) p.deleteAttribute('uv'); // vertex colours only
       const geo = mergeGeometries(list, false);
       for (const p of list) p.dispose();
-      const m = new THREE.Mesh(geo, BODY_MAT);
+      return geo;
+    };
+    const lowParts = []; // [geometry, bone]
+    let pointGrp = null;
+    for (const [joint, list] of Object.entries(hiParts)) {
+      const grp = new THREE.Group();
+      (joint === 'handLfree' ? J.handL : joint === 'handRpoint' ? J.handR : J[joint]).add(grp);
+      const m = new THREE.Mesh(merged(list), BODY_MAT);
       m.castShadow = true;
-      (joint === 'handLfree' ? J.handL : joint === 'handRpoint' ? J.handR : J[joint]).add(m);
-      this.meshes.push(m);
-      if (joint === 'handL') this.handGripL = m;
-      if (joint === 'handLfree') this.handFreeL = m;
-      if (joint === 'handR') this.handOpenR = m;
-      if (joint === 'handRpoint') { this.handPointR = m; m.scale.setScalar(1e-4); }
+      grp.add(m);
+      this.meshes.push(m); this.lodHi.push(m);
+      if (loParts[joint]) lowParts.push([merged(loParts[joint]), grp]);
+      if (joint === 'handL') this.handGripL = grp;
+      if (joint === 'handLfree') this.handFreeL = grp;
+      if (joint === 'handR') this.handOpenR = grp;
+      if (joint === 'handRpoint') { this.handPointR = grp; pointGrp = grp; }
     }
 
     // ---- bat
     if (o.bat) {
       // the bat's own colours (willow, grip, stickers), never the team's: the gloves wear those
-      const bat = new THREE.Mesh(batGeometry({ willow: o.batColor || '#e9d3a2', grip: o.gripColor || '#232428',
-        sticker: o.stickerColor || '#151515', stickerHi: o.stickerHi || '#c9ccd2' }), BODY_MAT);
-      bat.castShadow = true;
+      const bo = { willow: o.batColor || '#e9d3a2', grip: o.gripColor || '#232428', sticker: o.stickerColor || '#151515', stickerHi: o.stickerHi || '#c9ccd2' };
+      const bat = new THREE.Group(); // the full-detail bat; the low-detail one is in the skinned body
+      const batHi = new THREE.Mesh(batGeometry(bo), BODY_MAT);
+      batHi.castShadow = true;
+      bat.add(batHi);
+      this.lodHi.push(batHi);
+      this.meshes.push(batHi);
       // the handle runs through the bottom hand's fist: bat +y (towards the top of the handle) out of
       // the little-finger side, the face looking the way the palm does; the grip sits 0.1 m below
       // the top hand's (TOP_GRIP)
@@ -1422,10 +1489,39 @@ export class Humanoid {
       bat.position.set(GRIP_C[0], GRIP_C[1], 0).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(BAT_IN_HAND), 0.1);
       J.handR.add(bat);
       this.bat = bat;
-      this.meshes.push(bat);
+      LOW = true; const batLo = batGeometry(bo); LOW = false;
+      lowParts.push([batLo, bat]);
     }
 
+    // ---- the low-detail body: one skinned mesh, bound in the pose the character was built in
+    this.root.updateMatrixWorld(true);
+    const invRoot = new THREE.Matrix4().copy(this.root.matrixWorld).invert(), rel = new THREE.Matrix4();
+    const bones = [], geos = [];
+    lowParts.forEach(([geo, bone], i) => {
+      geo.applyMatrix4(rel.multiplyMatrices(invRoot, bone.matrixWorld));
+      const n = geo.attributes.position.count;
+      const si = new Uint16Array(n * 4), sw = new Float32Array(n * 4);
+      for (let k = 0; k < n; k++) { si[k * 4] = i; sw[k * 4] = 1; }
+      geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
+      geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+      bones.push(bone); geos.push(geo);
+    });
+    const body = new THREE.SkinnedMesh(merged(geos), BODY_MAT);
+    this.root.add(body);
+    body.updateMatrixWorld(true);
+    body.bind(new THREE.Skeleton(bones), body.matrixWorld);
+    // fixed bounds round the whole figure (limbs and bat move within them), for frustum culling
+    body.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1, 0), 2.6);
+    body.castShadow = Humanoid.config.lowShadows;
+    body.visible = false;
+    this.lodLo.push(body);
+    this.meshes.push(body);
+    this.lowBody = body;
+    if (pointGrp) pointGrp.scale.setScalar(1e-4); // after binding (the pointing hand starts hidden)
+    this.detailHi = true;
+
     this.root.scale.setScalar(look.height || 1);
+    Humanoid.all.add(this);
 
     const st = { style: look.stance || 0 };
     const arm = { arm: look.arm || 0 };
@@ -1900,8 +1996,10 @@ export class Humanoid {
   }
 
   dispose() {
+    Humanoid.all.delete(this);
     this.root.removeFromParent();
     for (const m of this.meshes) m.geometry.dispose();
+    if (this.lowBody) this.lowBody.skeleton.dispose();
     this.torso.geometry.dispose();
     this.jerseyTex.dispose();
     this.jerseyMat.dispose();

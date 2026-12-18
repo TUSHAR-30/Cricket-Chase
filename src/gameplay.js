@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {
-  STUMPS_Z, STUMP_HW, STUMP_H, BOUNDARY_R, BALL_R, CONTACT_Z, PAD_Z, WIDE_OFF, WIDE_LEG, CREASE_Z,
+  STUMPS_Z, STUMP_HW, STUMP_H, BOUNDARY_R, BALL_R, CONTACT_Z, PAD_Z, WIDE_OFF, WIDE_LEG, CREASE_Z, AIM_PAD,
   PLUS_SPOT, MINUS_SPOT, RUN_LEN, RUN_SPEED, THROW_SPEED, SWING_DELAY, DIFFICULTY,
 } from './constants.js';
 import { makeBall, stepBall, cloneBall, aimDelivery, standCollide, standFloor } from './physics.js';
@@ -199,6 +199,9 @@ export class Game {
     input.on('action', (a) => this.onAction(a));
     input.on('aimDelta', (dx, dy) => this.onAimDelta(dx, dy));
     input.on('aimHover', (x, y) => this.onAimHover(x, y));
+    input.on('aimSet', (x, y) => this.onAimSet(x, y));
+    input.on('aimLeave', () => { this.ghostAt = null; });
+    input.on('aimPad', (u, v) => this.onAimPad(u, v));
     input.on('variation', (i) => this.selectVariation(i));
     input.on('side', () => this.toggleSide());
   }
@@ -232,33 +235,42 @@ export class Game {
     // pitch marker: a bright electric-blue target with a dark outline, so it stands out on the
     // light pitch in sun and shade alike (not tone-mapped, so it keeps its full colour)
     const mk = (color, opacity) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, toneMapped: false });
-    const markBlue = mk('#12a8ff', 1), markDark = mk('#04121f', 0.55);
-    this.marker = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.25, 40), markBlue);
-    this.marker.rotation.x = -Math.PI / 2;
-    this.marker.visible = false;
-    s.add(this.marker);
-    const outline = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.29, 40), markDark);
-    const inline = new THREE.Mesh(new THREE.RingGeometry(0.13, 0.16, 40), markDark);
-    const dot = new THREE.Mesh(new THREE.CircleGeometry(0.055, 20), markBlue);
-    const dotRim = new THREE.Mesh(new THREE.RingGeometry(0.055, 0.075, 20), markDark);
-    for (const m of [outline, inline, dot, dotRim]) { m.renderOrder = 1; this.marker.add(m); }
-    // four crosshair ticks
-    for (let k = 0; k < 4; k++) {
-      const t = new THREE.Mesh(new THREE.PlaneGeometry(0.035, 0.09), markBlue);
-      const a = (k * Math.PI) / 2;
-      t.position.set(Math.cos(a) * 0.335, Math.sin(a) * 0.335, 0);
-      t.rotation.z = a + Math.PI / 2;
-      this.marker.add(t);
-    }
+    const target = (main, dark) => {
+      const root = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.25, 40), main);
+      root.rotation.x = -Math.PI / 2;
+      root.visible = false;
+      const outline = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.29, 40), dark);
+      const inline = new THREE.Mesh(new THREE.RingGeometry(0.13, 0.16, 40), dark);
+      const dot = new THREE.Mesh(new THREE.CircleGeometry(0.055, 20), main);
+      const dotRim = new THREE.Mesh(new THREE.RingGeometry(0.055, 0.075, 20), dark);
+      for (const m of [outline, inline, dot, dotRim]) { m.renderOrder = 1; root.add(m); }
+      // four crosshair ticks
+      for (let k = 0; k < 4; k++) {
+        const t = new THREE.Mesh(new THREE.PlaneGeometry(0.035, 0.09), main);
+        const a = (k * Math.PI) / 2;
+        t.position.set(Math.cos(a) * 0.335, Math.sin(a) * 0.335, 0);
+        t.rotation.z = a + Math.PI / 2;
+        root.add(t);
+      }
+      s.add(root);
+      return root;
+    };
+    this.marker = target(mk('#12a8ff', 1), mk('#04121f', 0.55));
+    // mouse preview: a faint copy of the marker under the cursor (a click moves the real one there)
+    const ghostMat = mk('#d8f0ff', 0.38);
+    this.ghost = this.marker.clone();
+    this.ghost.traverse((o) => { if (o.isMesh) o.material = ghostMat; });
+    this.ghost.visible = false;
+    s.add(this.ghost);
+    this.ghostAt = null;
 
-    this.spot = new THREE.Mesh(
-      new THREE.RingGeometry(0.1, 0.17, 24),
-      new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.0, depthWrite: false }),
-    );
-    this.spot.rotation.x = -Math.PI / 2;
-    this.spot.position.y = 0.012;
-    s.add(this.spot);
-    this.spotT = 0;
+    // batting: where the computer's delivery will pitch, the same kind of target in vivid orange,
+    // shown from the start of the run-up (easy / medium)
+    this.spotMats = [mk('#ff6a13', 0), mk('#2a0d00', 0)];
+    this.spot = target(this.spotMats[0], this.spotMats[1]);
+    this.spot.visible = true;
+    this.spotA = 0; // current opacity
+    this.spotOn = false;
     this.ballMesh.visible = this.ballShadow.visible = this.trail.visible = false;
   }
 
@@ -447,6 +459,7 @@ export class Game {
     // fielding roles
     this.bowler = this.fielders[inn.bowler];
     const others = this.fielders.filter((f) => f !== this.bowler && f !== this.keeper);
+    this.dropper = null;
     for (const f of this.fielders) { f.role = f === this.keeper ? 'keeper' : f === this.bowler ? 'bowler' : 'field'; f.busy = 0; f.planBlock = 0; f.willDive = false; f.dived = false; }
     const spots = fieldSpots(spin);
     others.forEach((f, i) => {
@@ -567,13 +580,13 @@ export class Game {
     if (p.type === 'spin') {
       const d = p.dir === 'leg' ? 1 : -1;
       return p.dir === 'leg'
-        ? [{ label: 'Leg break', key: 'turn', sp: d, color: '#c48bff' }, { label: 'Googly', key: 'other', sp: -d, color: '#ff6fae' }, { label: 'Top-spinner', key: 'straight', sp: 0, color: '#8fd0ff' }]
-        : [{ label: 'Off break', key: 'turn', sp: d, color: '#c48bff' }, { label: 'Arm ball', key: 'other', sw: -d, color: '#ff6fae' }, { label: 'Straighter', key: 'straight', sp: 0, color: '#8fd0ff' }];
+        ? [{ label: 'Leg break', short: 'Leg br.', key: 'turn', sp: d, color: '#c48bff' }, { label: 'Googly', short: 'Googly', key: 'other', sp: -d, color: '#ff6fae' }, { label: 'Top-spinner', short: 'Top', key: 'straight', sp: 0, color: '#8fd0ff' }]
+        : [{ label: 'Off break', short: 'Off br.', key: 'turn', sp: d, color: '#c48bff' }, { label: 'Arm ball', short: 'Arm', key: 'other', sw: -d, color: '#ff6fae' }, { label: 'Straighter', short: 'Str.', key: 'straight', sp: 0, color: '#8fd0ff' }];
     }
     return [
-      { label: 'Straight', key: 'straight', sw: 0, color: '#4fb4ff' },
-      { label: 'Inswing', key: 'in', sw: -1, color: '#5cf09e' },
-      { label: 'Outswing', key: 'out', sw: 1, color: '#ffa94d' },
+      { label: 'Straight', short: 'Str.', key: 'straight', sw: 0, color: '#4fb4ff' },
+      { label: 'Inswing', short: 'In', key: 'in', sw: -1, color: '#5cf09e' },
+      { label: 'Outswing', short: 'Out', key: 'out', sw: 1, color: '#ffa94d' },
     ];
   }
 
@@ -694,15 +707,36 @@ export class Game {
     this.clampAim();
   }
 
-  onAimHover(cx, cy) {
+  /** the line-and-length pad: u, v in 0..1 across / down it (see AIM_PAD) */
+  onAimPad(u, v) {
     if (this.state !== 'aim') return;
+    this.aim.x = AIM_PAD.xL + (AIM_PAD.xR - AIM_PAD.xL) * u;
+    this.aim.z = AIM_PAD.zT + (AIM_PAD.zB - AIM_PAD.zT) * v;
+    this.clampAim();
+  }
+
+  /** where the mouse points on the ground, clamped to the places a delivery can pitch (or null) */
+  aimPoint(cx, cy) {
     const ndc = new THREE.Vector2((cx / window.innerWidth) * 2 - 1, -(cy / window.innerHeight) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
     const p = new THREE.Vector3();
-    if (this.raycaster.ray.intersectPlane(this.groundPlane, p)) {
-      this.aim.x = p.x; this.aim.z = p.z;
-      this.clampAim();
-    }
+    if (!this.raycaster.ray.intersectPlane(this.groundPlane, p)) return null;
+    return { x: clamp(p.x, -1.3, 1.5), z: clamp(p.z, -3.5, 9.6) };
+  }
+
+  /** mouse over the field: only a faint preview of where a click would put the marker */
+  onAimHover(cx, cy) {
+    this.ghostAt = this.state === 'aim' ? this.aimPoint(cx, cy) : null;
+  }
+
+  /** mouse click (or drag with the button held): the marker goes there and stays put afterwards */
+  onAimSet(cx, cy) {
+    if (this.state !== 'aim') return;
+    const p = this.aimPoint(cx, cy);
+    if (!p) return;
+    this.aim.x = p.x; this.aim.z = p.z;
+    this.clampAim();
+    this.ghostAt = null;
   }
 
   /** km/h range of the pace bar for the current bowler */
@@ -857,6 +891,14 @@ export class Game {
       f.faceOnArrive = { x: 0, z: 8.6 };
     }
     this.onEvent('runup', {});
+    // batting (easy / medium): the landing spot of the delivery that's coming, from the first stride
+    this.spotOn = false;
+    if (this.match.userBatting && this.diff.spot && !this.autoplay && this.pendingSpec && this.pendingSpec.target) {
+      const t = this.pendingSpec.target;
+      this.spot.position.set(t.x, 0.013, t.z);
+      this.spotGoal = { x: t.x, z: t.z };
+      this.spotOn = true;
+    }
     if (!this.aiBowls) {
       this.meter = { v: 0, locked: false };
       const [lo, hi] = this.paceRange();
@@ -1000,11 +1042,7 @@ export class Game {
     this.reviewed = false;
     this.state = 'delivery';
     this.nonStriker.moveTo(this.nsX ?? MINUS_SPOT.x, MINUS_SPOT.z + 1.2, 1.8, 'idle');
-    if (this.match.userBatting && this.diff.spot && this.pred.bounce && !this.autoplay) {
-      this.spot.position.x = this.pred.bounce.x;
-      this.spot.position.z = this.pred.bounce.z;
-      this.spotT = 0.7;
-    }
+    if (this.spotOn && this.pred.bounce) this.spotGoal = { x: this.pred.bounce.x, z: this.pred.bounce.z }; // the exact bounce
     const kmh = Math.round(spec.speed * 3.6);
     this.ui.sub(`${kmh} km/h${spec.label ? ' · ' + spec.label : ''}`, 1600);
     if (this.aiBats) this.planAIShot();
@@ -1588,13 +1626,18 @@ export class Game {
     const bIdx = samples.findIndex((s) => Math.hypot(s.x, s.z) > BOUNDARY_R - 0.4);
     const limit = bIdx >= 0 ? bIdx : samples.length;
     let best = null;
-    for (const f of this.fielders) {
+    // after a dropped catch the fielder who dropped it goes after the ball himself, unless a
+    // team-mate would clearly (0.6 s) beat him to it
+    const drop = this.dropper && this.fielders.includes(this.dropper) ? this.dropper : null;
+    const order = drop ? [drop, ...this.fielders.filter((g) => g !== drop)] : this.fielders;
+    for (const f of order) {
       if (f.planBlock > this.playT) continue;
+      const edge = best && best.f === drop ? 0.6 : 0;
       const reach = f.role === 'keeper' ? 1.6 : f.role === 'bowler' ? 1.0 : 1.35;
       const react = f.role === 'keeper' ? 0.08 : f.role === 'bowler' ? 0.45 : 0.3;
       for (let i = 1; i < limit; i++) {
         const s = samples[i];
-        if (best && s.t >= best.t) break;
+        if (best && s.t >= best.t - edge) break;
         const d = Math.hypot(s.x - f.pos.x, s.z - f.pos.z);
         const need = react + Math.max(0, d - reach) / f.speed;
         if (need > s.t) continue;
@@ -1664,6 +1707,7 @@ export class Game {
     prob += this.match.userBatting ? this.diff.catchAdj : -this.diff.catchAdj;
     prob = clamp(prob, 0.2, 0.96);
     if (this.forceTV === 'edge') prob = 1; // dev: the keeper holds every nick
+    if (this.forceDrop) prob = 0; // dev: every catch goes down
     f.target = null;
     if (chance(prob)) {
       const behind = f.role === 'keeper' || f.pos.z > STUMPS_Z + 1.5;
@@ -1690,13 +1734,16 @@ export class Game {
     } else {
       this.audio.glove();
       this.ui.toast('DROPPED!', 'info', 1300);
+      if (this.trace) { this.trace.length = 0; this.trace.push(['DROP by', 'f' + this.fielders.indexOf(f), +this.playT.toFixed(2)]); this.devDropped = f; } // dev: trace from the drop on
       b.vx *= -0.2; b.vz *= -0.2; b.vy = Math.abs(b.vy) * 0.2 + 1.2;
       b.bouncedSinceHit = true;
-      f.planBlock = this.playT + 0.7;
+      // a moment's reaction, then the fielding is planned again with him in it: the ball is at his
+      // feet, so he's normally the one who gathers it and throws it in (not a team-mate from afar)
       f.h.play('dejected', {}, { force: true });
-      f.busy = 0.7;
+      f.busy = 0.4;
       this.plan = null;
-      this.replanAt = this.playT + 0.08;
+      this.dropper = f;
+      this.replanAt = this.playT + 0.4;
     }
   }
 
@@ -2362,7 +2409,7 @@ export class Game {
     this.replayEnd = Math.min(this.recorder.endTime, info.t + (info.kind === 'six' ? 2.2 : 1.4));
     this.replayT = this.replayStart;
     this.trail.visible = false;
-    this.spot.material.opacity = 0;
+    this.spotOn = false; this.spotA = 0; this.spot.visible = false;
     this.stadium.freezeStumps = true;
     this.ui.showReplay(true);
     this.ui.setControls(null);
@@ -2417,6 +2464,7 @@ export class Game {
       case 'aim': {
         const k = this.input.getAimKeys();
         if (k.x || k.y) { this.aim.x -= k.x * dt * 1.4; this.aim.z += k.y * dt * 6; this.clampAim(); }
+        this.ui.setAimPadDot(this.aim.x, this.aim.z);
         break;
       }
       case 'runup':
@@ -2449,7 +2497,7 @@ export class Game {
       if (f) {
         const sp = f._lp ? Math.hypot(f.pos.x - f._lp.x, f.pos.z - f._lp.z) / dt : 0;
         f._lp = { x: f.pos.x, z: f.pos.z };
-        this.trace.push([+this.playT.toFixed(3), this.plan ? this.plan.kind : '-', f.h.animName, +sp.toFixed(2),
+        this.trace.push([+this.playT.toFixed(3), this.plan ? this.plan.kind : '-', 'f' + this.fielders.indexOf(f), f.h.animName, +sp.toFixed(2),
           +Math.hypot(this.ball.x - f.pos.x, this.ball.z - f.pos.z).toFixed(2), this.holder === f ? 'H' : '', this.holdTimer != null ? +this.holdTimer.toFixed(2) : '',
           this.thrown ? +this.thrown.delay.toFixed(2) : '', f.target ? 'T' : '', f.busy > 0 ? +f.busy.toFixed(2) : '',
           'ball', +Math.hypot(this.ball.x, this.ball.z).toFixed(1), +this.ball.y.toFixed(2), this.ball.stopped ? 'S' : '']);
@@ -2680,14 +2728,27 @@ export class Game {
     }
     this.trail.instanceMatrix.needsUpdate = true;
 
+    const g = this.ghostAt;
+    this.ghost.visible = !!g && this.state === 'aim' && this.marker.visible && Math.hypot(g.x - this.aim.x, g.z - this.aim.z) > 0.12;
+    if (this.ghost.visible) this.ghost.position.set(g.x, 0.012, g.z);
     if (this.marker.visible) {
       this.marker.position.set(this.aim.x, 0.014, this.aim.z);
       const s = 1 + Math.sin(performance.now() / 180) * 0.08;
       this.marker.scale.setScalar(s);
     }
-    if (this.spotT > 0) {
-      this.spotT -= dt;
-      this.spot.material.opacity = clamp(this.spotT / 0.7, 0, 1) * 0.85;
-    } else this.spot.material.opacity = 0;
+    // batting spot: fades in over the run-up, holds until the ball has pitched, then fades away
+    {
+      const want = this.spotOn && (this.state === 'runup' || (this.state === 'delivery' && this.ball.bounces === 0)) ? 1 : 0;
+      this.spotA += (want - this.spotA) * Math.min(1, dt * (want ? 4 : 6));
+      if (this.spotA < 0.01) this.spotA = 0;
+      this.spotMats[0].opacity = this.spotA;
+      this.spotMats[1].opacity = this.spotA * 0.6;
+      this.spot.visible = this.spotA > 0;
+      if (this.spot.visible && this.spotGoal) {
+        const p = this.spot.position, k = Math.min(1, dt * 10);
+        p.x += (this.spotGoal.x - p.x) * k; p.z += (this.spotGoal.z - p.z) * k;
+        this.spot.scale.setScalar(1.55 * (1 + Math.sin(performance.now() / 200) * 0.07)); // a gentle pulse, a touch bigger than the bowling marker (seen from the far end)
+      }
+    }
   }
 }

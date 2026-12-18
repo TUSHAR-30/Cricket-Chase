@@ -13,6 +13,9 @@ export const CONTACT_Z = 8.6;   // where the bat meets the ball
 export const PAD_Z = 9.05;      // front pad plane
 export const WIDE_OFF = 1.0;
 export const WIDE_LEG = -0.8;
+// the line-and-length pad (bowling, mainly for touch screens): the batter's half seen from above the
+// way the bowler sees it, batter's stumps at the top and the off side on the left; edges in metres
+export const AIM_PAD = { xL: 1.8, xR: -1.8, zT: 10.6, zB: -3.5 };
 
 export const PLUS_SPOT = { x: -0.35, z: 9.4 };   // striker's end, in the crease
 export const MINUS_SPOT = { x: -1.25, z: -9.4 };  // non-striker's end

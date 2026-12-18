@@ -6,6 +6,7 @@ import { UI } from './ui.js';
 import { Audio } from './audio.js';
 import { Input } from './input.js';
 import { Game } from './gameplay.js';
+import { Humanoid } from './humanoid.js';
 import { Match } from './match.js';
 import { TEAMS } from './teams.js';
 import { Platform } from './platform.js';
@@ -36,12 +37,17 @@ async function boot() {
   const autoLow = device ? device !== 'desktop' : (isTouch || Math.min(window.innerWidth, window.innerHeight) < 600);
   const q = Save.data.settings.quality;
   const lowSpec = q === 'auto' ? autoLow : q === 'low';
+  // phones: the small picture-in-picture view draws the whole ground a second time, so it starts off
+  // there (once; the player can still turn it on in Settings)
+  if (!Save.data.settings.pipChecked) { Save.data.settings.pipChecked = true; if (autoLow) Save.data.settings.pip = false; Save.write(); }
 
   const canvas = document.getElementById('c');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: !lowSpec, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, lowSpec ? 1.5 : 2));
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // phones: plain shadow filtering, and only the full-detail (near) characters cast shadows
+  renderer.shadowMap.type = lowSpec ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+  Humanoid.config.lowShadows = !lowSpec;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
@@ -59,6 +65,30 @@ async function boot() {
   const input = new Input(canvas);
   const game = new Game({ scene, camera, rig, ui, audio, stadium, input });
 
+  // ------------------------------------------------------------------ automatic quality
+  // On 'auto', watch the real frame time in play; if the device can't keep up (under ~40 fps for a few
+  // seconds), step the quality down: 1) render at 1x resolution, 2) only very close characters in full
+  // detail and no shadows from the others, 3) no shadows at all and no flag wavers.
+  const perf = { level: 0, hold: 4, acc: 0, n: 0, detailPx: lowSpec ? 150 : 90 };
+  if (DEV && params.has('lod')) perf.detailPx = params.get('lod') === 'lo' ? 1e9 : 0; // dev: force one detail level
+  function autoQuality(raw) {
+    if (Save.data.settings.quality !== 'auto' || perf.level >= 3 || raw > 0.25 || game.paused || document.hidden) return;
+    if (perf.hold > 0) { perf.hold -= raw; return; } // let it settle after loading or a change
+    perf.acc += raw; perf.n++;
+    if (perf.acc < 3) return;
+    const avg = perf.acc / perf.n;
+    perf.acc = 0; perf.n = 0;
+    if (avg < 1 / 40) return;
+    perf.level++; perf.hold = 2;
+    if (perf.level === 1) { renderer.setPixelRatio(1); renderer.setSize(window.innerWidth, window.innerHeight, false); }
+    if (perf.level === 2) { perf.detailPx = 260; Humanoid.setLowShadows(false); }
+    if (perf.level === 3) {
+      renderer.shadowMap.enabled = false;
+      scene.traverse((o) => { if (o.material) for (const m of [].concat(o.material)) m.needsUpdate = true; });
+      if (stadium.crowdFx && stadium.crowdFx.flags) stadium.crowdFx.flags.visible = false;
+    }
+  }
+
   // ------------------------------------------------------------------ settings
   function applySetting(key, v) {
     if (key === 'sound') audio.setEnabled(v);
@@ -69,6 +99,7 @@ async function boot() {
     if (key === 'time') game.matchTime = v;
     if (key === 'batCam') game.setBatCam(v);
     if (key === 'quality') {
+      perf.level = 0; perf.hold = 4; // a manual change starts the automatic step-down afresh
       const low = v === 'auto' ? autoLow : v === 'low';
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, low ? (v === 'low' ? 1 : 1.5) : 2));
       renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -477,6 +508,7 @@ async function boot() {
     if (started) {
       if (params.has('stats')) game.stats = [];
       if (params.has('trace')) game.trace = [];
+      if (params.has('drop')) game.forceDrop = true; // dev: every catch is dropped
       if (params.has('footlog')) game.footLog = [];
       if (params.has('batlog')) game.batLog = [];
       if (params.has('stats')) game.devReviews = [];
@@ -498,9 +530,13 @@ async function boot() {
           tapAt = 0.3 + Math.random() * 1.5;
         } else if (botbowl && game.state === 'runup' && game.timer > tapAt && game.meter && !game.meter.locked) game.onAction('bowl');
         game.update(1 / 60); stadium.update(1 / 60); rig.update(1 / 60); game.fireworks.update(1 / 60);
-        if (until && after < 0 && (until === 'whip' ? !!game.pendingRunout : until === 'wkt' ? !!(game.state === 'dead' && game.pendingOutcome && game.pendingOutcome.wicket) : until === 'bdry' ? !!(game.state === 'dead' && game.pendingOutcome && game.pendingOutcome.boundary) : game.state === until)) after = +(params.get('after') || 0) * 60;
+        if (until && after < 0 && (until === 'whip' ? !!game.pendingRunout : until === 'drop' ? !!game.devDropped : until === 'wkt' ? !!(game.state === 'dead' && game.pendingOutcome && game.pendingOutcome.wicket) : until === 'bdry' ? !!(game.state === 'dead' && game.pendingOutcome && game.pendingOutcome.boundary) : game.state === until)) after = +(params.get('after') || 0) * 60;
         if (after >= 0 && after-- === 0) break;
       }
+      // &mclick=x,y / &mhover=x,y: a mouse click / hover at screen fractions (dev check of mouse aiming)
+      for (const [k, fn] of [['mclick', 'onAimSet'], ['mhover', 'onAimHover']]) if (params.has(k) && game.state === 'aim') { const [u, v] = params.get(k).split(',').map(Number); game[fn](u * window.innerWidth, v * window.innerHeight); game.update(1 / 60); }
+      // &padtap=u,v: a tap on the line-and-length pad (dev check of the mapping)
+      if (params.has('padtap') && game.state === 'aim') { const [u, v] = params.get('padtap').split(',').map(Number); game.onAimPad(u, v); game.update(1 / 60); }
       // &runup=T[&var=i&lock=T2]: start a user run-up and stop T seconds in (optionally locking pace at T2)
       // &pick: stay on the bowler picker; otherwise accept the suggested bowler
       // &bowler=leg|off picks that spinner, &sstyle=N forces his run-up style
@@ -567,6 +603,7 @@ async function boot() {
         out.style.cssText = 'position:fixed;left:0;top:0;z-index:99999;background:#000';
         const g = out.getContext('2d');
         who.busy = 99; who.target = null;
+        if (params.get('lod') === 'lo') h.setDetail(false);
         const views = (p) => [
           [p.x + 3.4, 1.15, p.z - 0.1, 36], // square on the off side (coaching view)
           [p.x + 0.35, 1.35, p.z - 5.2, 30], // from the bowler's end
@@ -701,16 +738,49 @@ async function boot() {
     renderer.setViewport(0, 0, window.innerWidth, H);
   }
 
+  // dev: &perf shows draw calls, triangles and CPU time per frame (to tune for phones)
+  let perfBox = null, perfN = 0, perfCpu = 0, perfRender = 0;
+  if (DEV && params.has('perf')) {
+    perfBox = document.createElement('pre');
+    perfBox.id = 'perf';
+    perfBox.style.cssText = 'position:fixed;right:8px;top:60px;color:#0f0;background:rgba(0,0,0,.75);padding:6px;font:11px monospace;z-index:99999';
+    document.body.appendChild(perfBox);
+    renderer.info.autoReset = false;
+  }
   function frame() {
     if (window.__sheetDone) return;
-    const dt = Math.min(0.05, clock.getDelta());
+    const raw = clock.getDelta(), dt = Math.min(0.05, raw);
+    autoQuality(raw);
+    const t0 = performance.now();
+    if (perfBox) renderer.info.reset();
     game.update(dt);
     theatre.update(dt);
     stadium.update(dt);
     rig.update(dt);
     game.fireworks.update(dt);
+    const t1 = performance.now();
+    // characters in full detail only when they're big enough on screen (phones: bigger still)
+    Humanoid.updateDetail(camera, window.innerHeight, perf.detailPx);
     renderer.render(scene, camera);
     renderPip(dt);
+    if (perfBox) {
+      perfN++; perfCpu += t1 - t0; perfRender += performance.now() - t1;
+      const i = renderer.info;
+      if (perfN === 3) { // once: where the triangles are (per mesh kind; instanced counted per instance; shadow casters marked)
+        const by = {};
+        scene.traverse((o) => {
+          if (!o.isMesh || !o.visible) return;
+          const g = o.geometry, n = (g.index ? g.index.count : g.attributes.position.count) / 3 * (o.isInstancedMesh ? o.count : 1);
+          let k = o.isInstancedMesh ? 'instanced:' + (o.name || g.type) : o.material === o.material && o.material.vertexColors && o.parent && o.parent.type === 'Bone' ? 'player' : (o.name || g.type);
+          let p = o; while (p.parent && p.parent !== scene) p = p.parent;
+          if (p.userData && p.userData.humanoid) k = 'player';
+          k += o.castShadow ? ' [shadow]' : '';
+          by[k] = by[k] || [0, 0]; by[k][0] += n; by[k][1]++;
+        });
+        perfBox.dataset.by = Object.entries(by).sort((a, b) => b[1][0] - a[1][0]).slice(0, 18).map(([k, [n, c]]) => `${k} ${(n / 1000).toFixed(0)}k x${c}`).join(' | ');
+      }
+      perfBox.textContent = `calls ${i.render.calls}  tris ${(i.render.triangles / 1000).toFixed(0)}k\nupdate ${(perfCpu / perfN).toFixed(1)}ms  render-submit ${(perfRender / perfN).toFixed(1)}ms\npx ${renderer.domElement.width}x${renderer.domElement.height}  geos ${i.memory.geometries}  tex ${i.memory.textures}`;
+    }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

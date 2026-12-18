@@ -76,7 +76,11 @@
       </div>
       <button id="side-btn" class="side-btn"><span class="side-ic"></span><span><b id="side-lbl">OVER</b><small>the wicket · O</small></span></button>
       <button class="act bowl" id="bowl-btn" data-act="bowl">BOWL<small>Space</small></button>
-      <div class="aim-hint" id="aim-hint">Drag (or move the mouse) to place the pitch marker · pick a delivery · BOWL</div>
+      <div id="aim-pad" class="hidden" aria-label="Line and length">
+        <canvas id="aim-pad-c" width="240" height="330"></canvas>
+        <div id="aim-pad-dot"></div>
+      </div>
+      <div class="aim-hint" id="aim-hint">Click the pitch (or tap the pitch pad) to set line &amp; length · pick a delivery · BOWL</div>
     </div>
 
     <!-- third umpire / DRS overlay -->

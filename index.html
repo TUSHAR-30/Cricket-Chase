@@ -25,9 +25,11 @@
         <div class="pl" id="pl-bat2"></div>
         <div class="pl bowl" id="pl-bowler"></div>
       </div>
+      <div id="cam-tag"></div>
       <div id="level-badge" class="hidden"></div>
       <div id="over-balls"></div>
       <button id="pause-btn" class="icon-btn" aria-label="Pause">❚❚</button>
+      <button id="cam-btn" class="icon-btn hidden" aria-label="Switch batting camera (C)" title="Batting camera (C)"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="2.5" y="7" width="13" height="10" rx="2"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/></svg></button>
     </div>
 
     <div id="pip-frame" class="hidden"><span>BATTERS</span></div>
@@ -157,7 +159,7 @@
               <span class="k k-loft">LOFT<kbd>K</kbd></span>
               <span class="k k-block">BLOCK<kbd>L</kbd></span>
             </div>
-            <p class="ht-sub">Aim with the joystick or arrow keys. Lofted shots go over fielders but can be caught.</p>
+            <p class="ht-sub">Aim with the joystick or arrow keys. Lofted shots go over fielders but can be caught. Press C or tap the camera button to switch between the view behind the batter and the broadcast view.</p>
           </section>
           <section class="ht-card">
             <div class="ht-art">🏃</div>
@@ -169,7 +171,7 @@
           <section class="ht-card">
             <div class="ht-art">🎯</div>
             <h3>Aim, swing, bowl</h3>
-            <p>Drag the yellow marker to where the ball should bounce.</p>
+            <p>Drag the blue marker to where the ball should bounce.</p>
             <div class="ht-keys">
               <span class="k">Straight / In / Out<kbd>1 2 3</kbd></span>
               <span class="k">Over / Around<kbd>O</kbd></span>
@@ -291,17 +293,19 @@
 
     <div id="highlights" class="screen hidden">
       <div class="panel wide hl-panel">
-        <h2>📺 Replays &amp; highlights</h2>
-        <div id="hl-tabs" class="tabs"></div>
+        <div class="hl-head"><h2>Highlights</h2><button class="hl-x" data-close="highlights" aria-label="Close">✕</button></div>
+        <div id="hl-tabs" class="seg"></div>
         <div id="hl-body" class="tab-body"></div>
-        <button class="big ghost" data-close="highlights">CLOSE</button>
       </div>
     </div>
 
     <div id="theatre-ui" class="hidden">
-      <div class="th-top"><span class="rv-badge">REPLAY</span><b id="th-title"></b></div>
-      <div id="th-caption"></div>
-      <div class="th-btns"><button id="th-next">NEXT ⏭</button><button id="th-close">✕ CLOSE</button></div>
+      <div class="th-top"><span class="rv-badge">REPLAY</span><b id="th-title"></b><span id="th-count"></span></div>
+      <div class="th-bar">
+        <span id="th-tag" class="hl-tag"></span>
+        <div class="th-txt"><b id="th-caption"></b><small id="th-sub"></small></div>
+        <div class="th-btns"><button id="th-next">Next ⏭</button><button id="th-close" aria-label="Close">✕</button></div>
+      </div>
     </div>
 
     <div id="ad-block" class="hidden"><div class="spinner"></div></div>

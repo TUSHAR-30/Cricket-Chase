@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { smooth, wrapAngle, clamp } from './utils.js';
 
 const JOINTS = ['hips', 'spine', 'neck', 'shL', 'elL', 'shR', 'elR', 'hipL', 'knL', 'hipR', 'knR'];
@@ -15,12 +16,31 @@ const G = {
   cyl: (a, b, h, s = 12) => new THREE.CylinderGeometry(a, b, h, s),
   torus: (r, t, arc = Math.PI * 2) => new THREE.TorusGeometry(r, t, 5, 16, arc),
   dome: (r, cut) => new THREE.SphereGeometry(r, 16, 10, 0, Math.PI * 2, 0, cut),
+  // a box with rounded edges (indexed, like the others, so it merges with them)
+  rbox: (x, y, z, seg, r) => { let g = new RoundedBoxGeometry(x, y, z, seg, r); g.deleteAttribute('uv'); g.deleteAttribute('normal'); g = mergeVertices(g, 1e-6); g.computeVertexNormals(); return g; },
 };
 
 const _foot = new THREE.Vector3();
 // bat-local points: the top hand's grip and the middle of the hitting area (front face)
-const TOP_GRIP = new THREE.Vector3(0, 0.005, 0);
+const TOP_GRIP = new THREE.Vector3(0, 0.0, 0);
+// a batter's hand relative to the bat (same for both hands): hand x = bat z (face), hand y = -bat x,
+// hand z = -bat y (thumbs point down the handle towards the blade)
+const HAND_IN_BAT = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+  new THREE.Vector3(0, 0, 1), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, -1, 0)));
+const BAT_IN_HAND = HAND_IN_BAT.clone().invert();
+// bat carried in one hand (running, celebrating): the wrist turns the blade down along the forearm
+const WRIST_CARRY = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.95, 0, 0));
+// clips that want the blade straight on along the arm: leaning on the bat (toe on the turf),
+// holding it up to the crowd
+const WRIST_BY_CLIP = {
+  leanBat: new THREE.Quaternion().setFromEuler(new THREE.Euler(1.5, 0, 0)),
+  raiseBat: new THREE.Quaternion().setFromEuler(new THREE.Euler(1.45, 0, 0)),
+};
+// the top hand's grip point (handle centre) in its own hand space
+const GRIP_L = new THREE.Vector3(-0.016, -0.074, 0);
 const SWEET = new THREE.Vector3(0, -0.56, 0.025);
+// a ball held in the right hand (hand space: the palm is +x), cradled by the curled fingers
+export const BALL_IN_HAND = new THREE.Vector3(0.042, -0.12, 0.006);
 const POLE = new THREE.Vector3(0.45, -1, 0.55).normalize();
 const TWO_HANDED = new Set(['stance', 'stanceLift', 'drive', 'pull', 'cut', 'defend', 'leave', 'sweep', 'upperCut', 'scoop', 'flick', 'coverDrive']);
 const _T = new THREE.Vector3(), _D = new THREE.Vector3(), _W = new THREE.Vector3(), _U = new THREE.Vector3();
@@ -29,8 +49,26 @@ const _Z = new THREE.Vector3(), _P = new THREE.Vector3(), _S2 = new THREE.Vector
 const _PL = new THREE.Vector3(), _PR = new THREE.Vector3();
 const _Q1 = new THREE.Quaternion(), _Q2 = new THREE.Quaternion(), _QB = new THREE.Quaternion(), _QH = new THREE.Quaternion();
 const _QI = new THREE.Quaternion();
+// body-overlap check (keepBatClear): scratch values, the legs (hip, knee, ankle) and points on the bat
+const _PUSH = new THREE.Vector3(), _N = new THREE.Vector3(), _HC = new THREE.Vector3(), _MS = new THREE.Matrix4(), _MH = new THREE.Matrix4();
+const _QS = new THREE.Quaternion(), _QP = new THREE.Quaternion();
+const LEG = { L: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], R: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()] };
+const PART_D = Array(10).fill(0), PART_V = PART_D.map(() => new THREE.Vector3());
+const _ROT = new THREE.Vector3(), _G = new THREE.Vector3(), _V = new THREE.Vector3();
+const BAT_PTS = [];
+for (let k = 0; k <= 12; k++) {
+  const y = 0.05 - (0.83 * k) / 12;
+  if (y > -0.22) BAT_PTS.push([0, y, 0]);
+  else for (const x of [-0.048, 0, 0.048]) BAT_PTS.push([x, y, x ? 0.005 : -0.012]);
+}
 // heel and toe of the shoe sole, in knee-joint space
 const SOLE_Y = -0.473, SOLE_Z = [-0.085, 0.175];
+// other parts that can touch the ground (joint, local point, radius): pelvis, chest, head, shoulders, knees, arms
+const BODY_PTS = [
+  ['hips', 0, 0, 0, 0.14], ['spine', 0, 0.16, 0, 0.14], ['spine', 0, 0.34, 0, 0.15], ['neck', 0, 0.14, 0, 0.12],
+  ['spine', 0.2, 0.44, 0, 0.07], ['spine', -0.2, 0.44, 0, 0.07], ['knL', 0, 0, 0.06, 0.06], ['knR', 0, 0, 0.06, 0.06],
+  ['elL', 0, 0, 0, 0.05], ['elR', 0, 0, 0, 0.05], ['handL', 0, 0, 0, 0.05], ['handR', 0, 0, 0, 0.05],
+];
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _c = new THREE.Color();
 /** transform a fresh geometry and paint it a flat vertex colour */
 function piece(geo, color, p = [0, 0, 0], r = [0, 0, 0], s = [1, 1, 1]) {
@@ -44,6 +82,458 @@ function piece(geo, color, p = [0, 0, 0], r = [0, 0, 0], s = [1, 1, 1]) {
   for (let i = 0; i < n; i++) { col[i * 3] = _c.r; col[i * 3 + 1] = _c.g; col[i * 3 + 2] = _c.b; }
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   return geo;
+}
+
+// ------------------------------------------------------------------ bare hands
+const _hq = new THREE.Quaternion(), _he = new THREE.Euler(), _hd = new THREE.Vector3(), _hu = new THREE.Vector3(0, 1, 0);
+/** a capsule from a to b (hand space) */
+function seg(a, b, r, color) {
+  _hd.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  const len = _hd.length();
+  _hq.setFromUnitVectors(_hu, _hd.normalize());
+  _he.setFromQuaternion(_hq);
+  return piece(G.cap(r, Math.max(0.001, len), 6), color, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], [_he.x, _he.y, _he.z]);
+}
+/** the body of the hand: a rounded slab, narrower at the wrist (+y) than across the knuckles, domed on the back */
+function handBlock(t, h, w) {
+  const g = G.rbox(t, h, w, 3, Math.min(t * 0.48, 0.0145));
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const u = 0.5 - p.getY(i) / h; // 0 at the wrist, 1 at the knuckles
+    const z = p.getZ(i) / (w / 2);
+    p.setZ(i, p.getZ(i) * (0.8 + 0.2 * u));
+    p.setX(i, p.getX(i) * (1 + 0.25 * (1 - z * z)));
+  }
+  g.computeVertexNormals();
+  return g;
+}
+/**
+ * A hand at rest (or round a ball): a palm about 10 cm long and 8.5 cm across; four fingers side by
+ * side, touching, each in three tapering sections (proximal, middle, tip: about 45/30/25% of its
+ * length; the middle finger longest, the little finger shortest), bending a little more at each
+ * joint towards the palm; fingernails on the tips so it reads where each finger ends; the thumb
+ * from the heel of the palm on its own fleshy mound. One skin tone all over (a palm is barely lighter
+ * than the back of the hand). Hand space: -y towards the fingers, +z thumb side, back of the hand
+ * towards sx. glove: the same hand in a white padded batting glove.
+ */
+function bareHand(sx, skin, { curl = 1.15, glove = false, accent = '#ffd23f', point = false } = {}) {
+  const body = glove ? '#f4f4f2' : skin;
+  const palmC = glove ? '#e9e6df' : '#' + new THREE.Color(skin).lerp(new THREE.Color('#f0cdb4'), 0.08).getHexString();
+  const nail = '#' + new THREE.Color(skin).lerp(new THREE.Color('#f3d9cf'), 0.45).getHexString();
+  const k = glove ? 1.3 : 1;
+  const out = [
+    piece(G.ball(0.029, 10, 8), body, [0, -0.014, 0], [0, 0, 0], [0.85 * (glove ? 1.2 : 1), 1.0, 1.05 * (glove ? 1.15 : 1)]), // wrist
+    // the hand itself: a flat, rounded block (back of the hand outward, palm a shade lighter inside)
+    piece(handBlock(0.03 * k, 0.086, 0.08), body, [sx * 0.003, -0.06, 0.0], [0, 0, -sx * 0.06]),
+    piece(handBlock(0.02 * k, 0.07, 0.07), palmC, [-sx * 0.006, -0.062, -0.001], [0, 0, -sx * 0.06]),
+    piece(G.ball(0.02, 10, 8), palmC, [-sx * 0.01, -0.048, 0.022], [0, 0, 0], [0.8 * k, 1.5, 1]), // mound of the thumb
+  ];
+  if (glove) out.push(piece(G.box(0.006, 0.012, 0.066), accent, [sx * 0.019, -0.084, 0.0])); // band over the knuckles
+  // [z across the knuckles, length, radius]
+  const fingers = [[0.0265, 0.073, 0.0101], [0.0085, 0.08, 0.0104], [-0.0095, 0.075, 0.0099], [-0.0262, 0.06, 0.0089]];
+  // point: the index finger held out straight, the other three folded into the palm (an umpire's "out")
+  const bendsOf = (fi) => [0.32, 0.55, 0.38].map((b) => b * (point ? (fi === 0 ? 0.08 : 2.5) : curl));
+  fingers.forEach(([z, L, r], fi) => {
+    const bends = bendsOf(fi);
+    r *= k;
+    let p = [sx * 0.003, -0.1, z * (glove ? 1.08 : 1)], th = 0;
+    const fan = (z - 0.0) * 0.25;
+    [0.45, 0.3, 0.25].forEach((f, j) => {
+      th += bends[j];
+      const l = L * f;
+      const q = [p[0] - sx * Math.sin(th) * l, p[1] - Math.cos(th) * l, p[2] + fan * l];
+      const col = glove && j === 1 ? '#e8e8e5' : body; // a padded glove shows its sections
+      out.push(seg(p, q, r * (1 - j * 0.08), col));
+      if (j === 2 && !glove) {
+        // fingernail on the back of the tip
+        const m = [p[0] + (q[0] - p[0]) * 0.6 + sx * Math.cos(th) * r * 0.62, p[1] + (q[1] - p[1]) * 0.6 - Math.sin(th) * r * 0.62, p[2] + (q[2] - p[2]) * 0.6];
+        out.push(piece(G.ball(r * 0.62, 8, 6), nail, m, [0, 0, -sx * th], [0.35, 1.2, 0.95]));
+      }
+      p = q;
+    });
+    if (fi === 0) out.push(piece(G.ball(r * 1.05, 8, 6), body, [sx * 0.006, -0.1, z])); // knuckle
+  });
+  for (const [z] of fingers.slice(1)) out.push(piece(G.ball(0.0098 * k, 8, 6), body, [sx * 0.006, -0.1, z]));
+  // thumb: base on its mound, then two sections out and forward, tip curling in towards the index
+  const tc = point ? 1.9 : 0.6 + 0.4 * curl; // pointing: the thumb folded in over the curled fingers
+  const t0 = [-sx * 0.006, -0.036, 0.03], t1 = [-sx * 0.013, -0.067, 0.043], t2 = [-sx * (0.015 + 0.01 * tc), -0.088, 0.041 - 0.003 * tc], t3 = [-sx * (0.017 + 0.016 * tc), -0.104, 0.036 - 0.008 * tc];
+  out.push(seg(t0, t1, 0.0125 * k, body), seg(t1, t2, 0.0112 * k, body), seg(t2, t3, 0.0098 * k, body));
+  if (!glove) out.push(piece(G.ball(0.0062, 8, 6), nail, [t2[0] * 0.3 + t3[0] * 0.7 + sx * 0.003, t2[1] * 0.3 + t3[1] * 0.7, t2[2] * 0.3 + t3[2] * 0.7 + 0.005], [0, 0, 0], [0.9, 1.2, 0.4]));
+  return out;
+}
+
+// ------------------------------------------------------------------ gripping hands, gloves, shoes
+// A batter's hands are fists closed round the bat handle. In hand space the handle runs along z
+// (thumb side +z, towards the blade) through GRIP_C on the palm side; the fingers wrap it from the
+// knuckles round underneath to the palm, the thumb comes round the other way to meet them.
+const GRIP_C = [0.016, -0.074]; // handle centre (x is mirrored by side: palm side is -sx)
+const HANDLE_R = 0.018;
+/** a fist round the handle; glove: padded batting glove, else a bare hand */
+function gripHand(sx, { glove, skin, white = '#f7f7f5', palm = '#e6dcc8', accent = '#ffd23f' }) {
+  const cx = -sx * GRIP_C[0], cy = GRIP_C[1];
+  const rf = glove ? 0.0128 : 0.0098, R = HANDLE_R + rf;
+  const body = glove ? white : skin;
+  const inner = glove ? palm : '#' + new THREE.Color(skin).lerp(new THREE.Color('#f0cdb4'), 0.08).getHexString();
+  const nail = '#' + new THREE.Color(skin).lerp(new THREE.Color('#f3d9cf'), 0.45).getHexString();
+  const P = (phi, z, rr = R) => [cx + sx * rr * Math.cos(phi), cy - rr * Math.sin(phi), z];
+  const out = [];
+  // back of the hand (outside of the handle) and the palm (inside), wrist to knuckles
+  // one volume from the back of the hand to the heel of the palm against the handle (the palm itself
+  // is hidden by the handle in a real grip), with a lighter strip where the palm meets the handle
+  out.push(piece(G.ball(0.05, 12, 10), body, [cx + sx * R * 0.55, -0.038, -0.002], [0, 0, 0], [glove ? 0.6 : 0.52, 0.84, glove ? 1.02 : 0.9]));
+  out.push(piece(G.ball(0.03, 10, 8), inner, [cx - sx * R * 0.2, -0.03, 0.004], [0, 0, 0], [0.4, 0.75, 1.3]));
+  if (glove) {
+    // padded side bar and a coloured band over the knuckles (the gauntlet is on the forearm)
+    out.push(piece(G.ball(0.03, 10, 8), white, [0, -0.008, 0], [0, 0, 0], [1.25, 0.8, 1.35])); // wrist of the glove
+    out.push(piece(G.cap(0.011, 0.075, 6), '#e9e9e6', [cx + sx * (R + 0.006), -0.04, -0.047]));
+    out.push(piece(G.box(0.012, 0.014, 0.1), accent, [cx + sx * (R + 0.011), cy + 0.012, -0.002]));
+  } else {
+    out.push(piece(G.ball(0.031, 10, 8), skin, [0, -0.01, 0], [0, 0, 0], [0.85, 1.0, 1.05]));
+  }
+  // fingers: little finger at the handle-top end (-z), index next to the thumb (+z); three sections
+  // each, curling from the knuckles round under the handle to the palm
+  const step = rf * 2.02, zs = [-1.5, -0.5, 0.5, 1.5].map((k) => k * step);
+  zs.forEach((z, i) => {
+    const phis = i === 0 ? [-0.12, 1.1, 2.1, 2.85] : [-0.12, 1.25, 2.4, 3.25];
+    const r = i === 0 ? rf * 0.9 : rf;
+    for (let k = 0; k < 3; k++) {
+      const col = glove && k === 1 ? '#efefec' : body; // the padded stalls show their sections
+      out.push(seg(P(phis[k], z), P(phis[k + 1], z), r * (1 - k * 0.07), col));
+    }
+    if (!glove) {
+      // fingernail on the back of the fingertip, so each finger visibly ends
+      const ph = phis[2] * 0.35 + phis[3] * 0.65, rr = r * 0.86;
+      out.push(piece(G.ball(rr * 0.62, 8, 6), nail, P(ph, z, R + rr * 0.6), [0, 0, -sx * ph], [0.35, 1.25, 0.95]));
+    } else {
+      // a knuckle pad on each finger stall
+      out.push(piece(G.ball(r * 1.04, 8, 6), white, P(-0.05, z, R + 0.001)));
+    }
+  });
+  // thumb: from the base of the palm round the inside of the handle, its tip meeting the index finger
+  const tz = zs[3] + rf * 1.7;
+  const t0 = [cx - sx * (R + 0.012), -0.03, tz - 0.012], t1 = P(Math.PI * 0.98, tz, R + 0.002), t2 = P(Math.PI * 0.62, tz, R);
+  out.push(seg(t0, t1, glove ? 0.0145 : 0.0112, body), seg(t1, t2, glove ? 0.013 : 0.01, body));
+  return out;
+}
+
+/**
+ * Wicket-keeping glove: a cupped mitt. Four thick finger stalls side by side (white backs, dark
+ * rubber faces), a thumb set wide on the thumb side joined to the index by webbing, a broad padded
+ * back and a flared gauntlet.
+ */
+function keeperGlove(sx, gear) {
+  const white = '#f4f4f2', rubber = '#2b313b';
+  const out = [
+    piece(G.cyl(0.062, 0.055, 0.09, 14), white, [0, 0.028, 0]),
+    piece(G.cyl(0.064, 0.064, 0.026, 14), gear, [0, 0.04, 0]),
+    piece(G.ball(0.07, 14, 10), white, [sx * 0.006, -0.06, 0.002], [0, 0, 0], [0.5, 1.0, 1.0]), // padded back
+    piece(G.ball(0.066, 14, 10), rubber, [-sx * 0.01, -0.062, 0.002], [0, 0, 0], [0.4, 0.98, 0.96]), // rubber palm
+  ];
+  const rf = 0.0168, zs = [-1.5, -0.5, 0.5, 1.5].map((k) => k * rf * 1.78); // stalls joined side by side
+  const len = [0.1, 0.118, 0.112, 0.096];
+  zs.forEach((z, i) => {
+    const k0 = [sx * 0.004, -0.112, z];
+    const L = len[i], b1 = 0.22, b2 = 0.55; // a gentle cup towards the palm
+    const m = [k0[0] - sx * Math.sin(b1) * L * 0.55, k0[1] - Math.cos(b1) * L * 0.55, z];
+    const t = [m[0] - sx * Math.sin(b2) * L * 0.45, m[1] - Math.cos(b2) * L * 0.45, z];
+    out.push(seg(k0, m, rf, white), seg(m, t, rf * 0.95, white));
+    // the dark rubber face of each stall
+    const o = -sx * rf * 0.3;
+    out.push(seg([k0[0] + o, k0[1], z], [m[0] + o, m[1], z], rf * 0.9, rubber), seg([m[0] + o, m[1], z], [t[0] + o, t[1], z], rf * 0.86, rubber));
+  });
+  // thumb: set wide, angled forward and out on the thumb side
+  const tb = [-sx * 0.008, -0.045, 0.06], tm = [-sx * 0.03, -0.085, 0.088], tt = [-sx * 0.045, -0.118, 0.09];
+  out.push(seg(tb, tm, 0.021, white), seg(tm, tt, 0.019, white));
+  out.push(seg([tb[0] - sx * 0.008, tb[1], tb[2]], [tm[0] - sx * 0.009, tm[1], tm[2]], 0.014, rubber));
+  // webbing between thumb and index finger
+  out.push(piece(G.box(0.008, 0.07, 0.045), rubber, [-sx * 0.014, -0.1, 0.066], [0.3, 0, 0]));
+  return out;
+}
+
+/**
+ * Cricket shoe on the knee joint's foot: a sole that follows the foot's outline (dark rubber outsole
+ * under a lighter midsole), a rounded toe box, a heel counter, a padded collar round the ankle, the
+ * tongue with laces, and coloured side stripes. Sole bottom at SOLE_Y, heel to toe SOLE_Z.
+ */
+function shoe(upper, stripe, sole = '#3a3d44', mid = '#dcdcd8') {
+  const zc = (SOLE_Z[0] + SOLE_Z[1]) / 2, half = (SOLE_Z[1] - SOLE_Z[0]) / 2; // 0.045, 0.13
+  const capLen = 2 * half - 0.1;
+  const flat = (r, y, col, sy) => piece(G.cap(r, capLen, 12), col, [0, y, zc], [Math.PI / 2, 0, 0], [1, 1, sy]);
+  const out = [
+    flat(0.05, SOLE_Y + 0.006, sole, 0.13), // outsole
+    flat(0.049, SOLE_Y + 0.02, mid, 0.17), // midsole
+    piece(G.ball(0.048, 14, 10), upper, [0, SOLE_Y + 0.04, SOLE_Z[1] - 0.06], [0, 0, 0], [0.98, 0.55, 1.35]), // toe box
+    piece(G.ball(0.05, 14, 10), upper, [0, SOLE_Y + 0.055, zc - 0.02], [0, 0, 0], [0.97, 0.78, 1.55]), // upper over the arch
+    piece(G.ball(0.045, 12, 10), upper, [0, SOLE_Y + 0.05, SOLE_Z[0] + 0.05], [0, 0, 0], [0.98, 0.85, 0.9]), // heel counter
+    piece(G.cyl(0.044, 0.049, 0.045, 14), upper, [0, SOLE_Y + 0.085, -0.012]), // padded collar round the ankle
+    piece(G.box(0.046, 0.01, 0.08), upper, [0, SOLE_Y + 0.076, 0.045], [0.5, 0, 0]), // tongue, rising from the toe to the ankle
+  ];
+  for (let i = 0; i < 4; i++) out.push(piece(G.box(0.04, 0.005, 0.006), '#9aa0a8', [0, SOLE_Y + 0.07 + i * 0.009, 0.07 - i * 0.017], [0.5, 0, 0])); // laces
+  for (const x of [-1, 1]) out.push(piece(G.box(0.003, 0.007, 0.085), stripe, [x * 0.046, SOLE_Y + 0.045, zc - 0.01], [0.28, 0, 0])); // side stripes
+  return out;
+}
+
+// ------------------------------------------------------------------ head
+// One smooth head shape (a sphere reshaped into a skull, cheeks, jaw and chin) so there are no seams
+// or light/dark patches where separate balls used to overlap. Hair and beards are shells cut out of
+// the same surface, so they hug the skull instead of hanging over the face like a cap.
+const HEAD_C = new THREE.Vector3(0, 0.14, -0.002);
+let _headGeo = null, _headMesh = null;
+function headGeometry() {
+  if (_headGeo) return _headGeo;
+  const g = new THREE.SphereGeometry(0.1, 56, 44);
+  const pa = g.attributes.position, v = new THREE.Vector3(), dir = new Float32Array(pa.count * 3);
+  for (let i = 0; i < pa.count; i++) {
+    v.fromBufferAttribute(pa, i).normalize();
+    v.toArray(dir, i * 3);
+    const { x: nx, y: ny, z: nz } = v;
+    let x = nx * 0.085, y = ny * 0.112, z = nz * 0.098;
+    if (ny < 0) {
+      const t = (-ny) ** 1.4;
+      x *= 1 - 0.22 * (-ny) ** 2.4; // jaw narrowing to the chin
+      z *= nz > 0 ? 1 - 0.08 * t : 1 - 0.45 * t; // the back of the jaw tucks in to the neck
+    } else {
+      x *= 1 - 0.06 * ny ** 2; // temples
+      if (nz < 0) z *= 1 + 0.05 * ny; // fuller back of the skull
+    }
+    if (nz > 0) {
+      const f = nz ** 3;
+      z += 0.006 * Math.exp(-(((ny - 0.27) / 0.1) ** 2)) * f * Math.exp(-((nx / 0.55) ** 2)); // brow ridge
+      z -= 0.005 * Math.exp(-(((ny - 0.12) / 0.09) ** 2) - (((Math.abs(nx) - 0.33) / 0.16) ** 2)) * f; // eye sockets
+      z += 0.005 * Math.exp(-(((ny + 0.1) / 0.16) ** 2) - (((Math.abs(nx) - 0.5) / 0.18) ** 2)) * nz; // cheekbones
+      z += 0.004 * Math.exp(-(((ny + 0.42) / 0.07) ** 2) - ((nx / 0.25) ** 2)) * f; // lips push the front of the mouth out
+      z += 0.004 * Math.exp(-(((ny + 0.86) / 0.12) ** 2) - ((nx / 0.3) ** 2)) * nz; // chin
+    }
+    pa.setXYZ(i, x, y, z);
+  }
+  g.deleteAttribute('uv');
+  g.setAttribute('dir', new THREE.BufferAttribute(dir, 3));
+  g.computeVertexNormals();
+  _headGeo = g;
+  _headMesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  _headMesh.updateMatrixWorld();
+  return g;
+}
+const _ray = new THREE.Raycaster(), _ro = new THREE.Vector3(), _rd = new THREE.Vector3(0, 0, -1);
+/** z of the front of the face at (x, y) (head space, y relative to the head's centre) */
+function faceZ(x, y) {
+  headGeometry();
+  _ro.set(x, y, 0.3);
+  _ray.set(_ro, _rd);
+  const h = _ray.intersectObject(_headMesh, false)[0];
+  return h ? h.point.z : 0;
+}
+const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+// hairline (how far inside the hair a direction from the head's centre is): high on the forehead,
+// down to the temples, sideburns in front of the ears, low at the nape
+const hairM = (n) => n.y - (n.z > 0 ? -0.02 + 0.5 * n.z ** 1.3 : -0.02 + 0.55 * n.z)
+  + 0.14 * Math.exp(-(((Math.abs(n.x) - 0.95) / 0.12) ** 2) - (((n.z - 0.2) / 0.1) ** 2));
+// beard: the jaw line and chin, up to the cheeks
+const beardM = (n) => Math.min(-0.2 - 0.16 * Math.max(0, n.z) ** 2 - n.y, n.z + 0.3);
+/** the head in skin with the hair and beard painted on, soft-edged (vertex colours) */
+function headPainted(skin, hair, beard, hasHair) {
+  const g = headGeometry().clone();
+  const D = g.attributes.dir, n = new THREE.Vector3(), cs = new THREE.Color(skin), ch = new THREE.Color(hair);
+  const cb = new THREE.Color(hair).lerp(cs, 0.3), c = new THREE.Color(), col = new Float32Array(D.count * 3);
+  for (let i = 0; i < D.count; i++) {
+    n.fromBufferAttribute(D, i);
+    c.copy(cs);
+    if (beard) c.lerp(cb, sstep(-0.035, 0.03, beardM(n)) * 0.85);
+    if (hasHair) c.lerp(ch, sstep(-0.06, 0.03, hairM(n)));
+    c.toArray(col, i * 3);
+  }
+  g.deleteAttribute('dir');
+  g.translate(HEAD_C.x, HEAD_C.y, HEAD_C.z);
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+/** hair volume: the scalp inside the painted hairline, pushed out (thicker on top) */
+function hairShell(off, offTop) {
+  const src = headGeometry();
+  const P = src.attributes.position, N = src.attributes.normal, D = src.attributes.dir, idx = src.index.array;
+  const pos = [], nrm = [], n = new THREE.Vector3();
+  for (let i = 0; i < idx.length; i += 3) {
+    n.set(0, 0, 0);
+    for (let k = 0; k < 3; k++) n.x += D.getX(idx[i + k]), n.y += D.getY(idx[i + k]), n.z += D.getZ(idx[i + k]);
+    if (hairM(n.normalize()) < 0.06) continue; // edge stays inside the painted hair
+    for (let k = 0; k < 3; k++) {
+      const j = idx[i + k], y = P.getY(j), d = off + (offTop - off) * Math.max(0, y / 0.112);
+      pos.push(P.getX(j) + N.getX(j) * d, y + N.getY(j) * d, P.getZ(j) + N.getZ(j) * d);
+      nrm.push(N.getX(j), N.getY(j), N.getZ(j));
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setIndex([...Array(pos.length / 3).keys()]);
+  g.translate(HEAD_C.x, HEAD_C.y, HEAD_C.z);
+  return g;
+}
+const _cq = new THREE.Quaternion(), _ce = new THREE.Euler(), _cd = new THREE.Vector3();
+/** a tapered cone from a (radius r0) to b (radius r1), flattened front to back by sz */
+function cone(a, b, r0, r1, color, sz = 1) {
+  _cd.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  const len = _cd.length();
+  const g = new THREE.CylinderGeometry(r1, r0, len, 12);
+  g.scale(1, 1, sz);
+  _cq.setFromUnitVectors(_hu, _cd.normalize());
+  _ce.setFromQuaternion(_cq);
+  return piece(g, color, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], [_ce.x, _ce.y, _ce.z]);
+}
+
+// ------------------------------------------------------------------ batting helmet
+/**
+ * A batting helmet (neck space): a shell shaped round the skull that comes down to the brow at the
+ * front, over the ears at the sides and to the nape at the back, with a dark lining showing at the
+ * rim; a curved peak; a steel grille that starts below the eyes (so they show between peak and grille)
+ * with three horizontal and three upright bars; ear guards, a neck guard, a chin strap, and the team
+ * badge on the front.
+ */
+function helmet(gear, badge) {
+  const out = [], hy = HEAD_C.y, cz = -0.006, cy = hy + 0.006;
+  const A = [0.104, 0.124, 0.12], M = 40, N = 12;
+  const limit = (az) => 1.2 + 0.85 * (1 - Math.cos(az)) / 2 + 0.22 * Math.sin(az) ** 2;
+  const P = (az, phi, k = 1) => [A[0] * k * Math.sin(phi) * Math.sin(az), cy + A[1] * k * Math.cos(phi), cz + A[2] * k * Math.sin(phi) * Math.cos(az)];
+  const rows = (k) => Array.from({ length: N + 1 }, (_, i) => Array.from({ length: M + 1 }, (_, j) => { const az = (j / M) * Math.PI * 2; return P(az, (i / N) * limit(az), k); }));
+  out.push(piece(loft(rows(1)), gear));
+  out.push(piece(loft(rows(0.965).map((r) => r.slice().reverse())), '#1b1d22')); // lining
+  // rim trim
+  const rim = Array.from({ length: M + 1 }, (_, j) => { const az = (j / M) * Math.PI * 2; return P(az, limit(az), 0.985); });
+  for (let j = 0; j < M; j++) out.push(seg(rim[j], rim[j + 1], 0.0055, '#202228'));
+  // peak: out from the front of the rim, curving round with it
+  const pk = [], pk2 = [];
+  for (let j = -10; j <= 10; j++) {
+    const az = (j / 10) * 1.05, r0 = P(az, limit(az), 1.0), w = 0.05 * Math.cos(az * 1.2) + 0.008;
+    const o = [r0[0] + Math.sin(az) * w, r0[1] - 0.012 * (w / 0.058), r0[2] + Math.cos(az) * w];
+    pk.push([r0, o]); pk2.push([[r0[0], r0[1] - 0.004, r0[2]], [o[0], o[1] - 0.004, o[2]]]);
+  }
+  out.push(piece(loft(pk.map((r) => [r[0], r[1]])), gear));
+  out.push(piece(loft(pk2.map((r) => [r[1], r[0]])), '#1b1d22')); // underside
+  // grille: horizontal bars round the face below the eyes, then uprights
+  const steel = '#9aa1ab';
+  const bar = (y, rz, rx, az0) => {
+    const pts = [];
+    for (let j = 0; j <= 14; j++) { const az = -az0 + (2 * az0 * j) / 14; pts.push([rx * Math.sin(az), y, -0.002 + rz * Math.cos(az)]); }
+    for (let j = 0; j < 14; j++) out.push(seg(pts[j], pts[j + 1], 0.0048, steel));
+    return pts;
+  };
+  const b1 = bar(hy - 0.018, 0.142, 0.106, 1.42), b2 = bar(hy - 0.054, 0.138, 0.1, 1.38), b3 = bar(hy - 0.086, 0.116, 0.088, 1.3);
+  for (const j of [7, 4, 10]) out.push(seg(b1[j], b2[j], 0.0045, steel), seg(b2[j], b3[j], 0.0045, steel));
+  // side struts from the top bar up to the shell
+  for (const j of [0, 14]) out.push(seg(b1[j], [b1[j][0] * 0.98, hy + 0.012, b1[j][2] - 0.005], 0.0055, steel));
+  // ear guards, neck guard, chin strap
+  for (const sx of [1, -1]) {
+    out.push(piece(G.ball(0.046, 12, 10), gear, [sx * 0.104, hy - 0.026, 0.004], [0, 0, 0], [0.34, 1.05, 1.0]));
+    out.push(piece(G.ball(0.014, 8, 6), '#202228', [sx * 0.12, hy - 0.026, 0.008], [0, 0, 0], [0.4, 1, 1]));
+    out.push(seg([sx * 0.098, hy - 0.06, 0.02], [sx * 0.03, hy - 0.122, 0.052], 0.004, '#222'));
+  }
+  out.push(seg([-0.03, hy - 0.122, 0.052], [0.03, hy - 0.122, 0.052], 0.006, '#222')); // chin cup
+  out.push(piece(new THREE.CylinderGeometry(0.098, 0.088, 0.05, 16, 1, false, Math.PI - 0.9, 1.8), '#202228', [0, hy - 0.072, -0.014]));
+  // badge on the front of the shell
+  const bp = P(0, 1.0, 1.0);
+  out.push(piece(G.ball(0.016, 10, 8), badge, [bp[0], bp[1], bp[2] + 0.002], [-0.75, 0, 0], [1, 1.15, 0.25]));
+  return out;
+}
+
+// ------------------------------------------------------------------ cricket bat
+/** a lofted solid: rows of points (one ring per station, same count each) stitched into a strip */
+function loft(rows, closeEnds = false) {
+  const n = rows[0].length, pos = [], idx = [];
+  for (const r of rows) for (const p of r) pos.push(p[0], p[1], p[2]);
+  for (let i = 0; i < rows.length - 1; i++) {
+    for (let k = 0; k < n - 1; k++) {
+      const a = i * n + k, b = a + 1, c = a + n, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+/** a flat fan closing a ring of points (ring in order; flip reverses the facing) */
+function fan(ring, flip) {
+  const c = ring.reduce((a, p) => [a[0] + p[0] / ring.length, a[1] + p[1] / ring.length, a[2] + p[2] / ring.length], [0, 0, 0]);
+  const pos = [...c], idx = [];
+  for (const p of ring) pos.push(p[0], p[1], p[2]);
+  for (let k = 0; k < ring.length - 1; k++) flip ? idx.push(0, k + 2, k + 1) : idx.push(0, k + 1, k + 2);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+/**
+ * A cricket bat (bat space: +y up the handle, +z the hitting face; the top hand's grip at the origin).
+ * Proportions of a full-size bat: 0.855 m overall, a 0.57 m blade 108 mm wide with a flat face and a
+ * convex back: thick rounded edges (~38 mm) and a central spine that is deepest (~62 mm) at the
+ * sweet spot a third of the way up from the toe, thinning to the toe and up to the sloping
+ * shoulders. A rubber grip over the cane handle, a binding where the handle is spliced into the
+ * blade, a toe guard, and stickers on the face and back in the bat's own colours.
+ */
+function batGeometry({ willow, grip, sticker = '#151515', stickerHi = '#c9ccd2' }) {
+  const out = [];
+  const F = 0.021; // face plane
+  const Y0 = -0.215, Y1 = -0.785; // shoulder, toe
+  const halfW = (y) => {
+    const t = clamp((Y0 - y) / 0.055, 0, 1); // shoulders sloping down from the handle
+    const toe = clamp((y - Y1) / 0.012, 0, 1);
+    return (0.018 + 0.036 * Math.sin((t * Math.PI) / 2)) * (0.93 + 0.07 * toe);
+  };
+  const edge = (y) => 0.024 + 0.014 * clamp((Y0 - y) / 0.12, 0, 1);
+  const spine = (y) => {
+    const u = (y - Y1) / (Y0 - Y1); // 0 at the toe, 1 at the shoulder
+    const peak = Math.exp(-(((u - 0.33) / 0.3) ** 2)); // the middle, a third of the way up
+    return 0.036 + 0.026 * peak; // depth from the face to the spine
+  };
+  const ys = [];
+  for (let k = 0; k <= 8; k++) ys.push(Y0 - (0.06 * k) / 8);
+  for (let k = 1; k <= 16; k++) ys.push(Y0 - 0.06 - ((Y0 - 0.06 - Y1 - 0.012) * k) / 16);
+  ys.push(Y1 + 0.006, Y1);
+  const K = 14;
+  const hull = ys.map((y) => {
+    const w = halfW(y), e = Math.min(edge(y), spine(y)), D = spine(y);
+    const pts = [[w, y, F], [w * 1.0, y, F - e * 0.55], [w * 0.95, y, F - e]];
+    for (let k = 1; k < K; k++) {
+      const x = w * 0.95 * (1 - (2 * k) / K), u = Math.abs(x) / (w * 0.95);
+      pts.push([x, y, F - (e + (D - e) * (1 - u ** 1.7))]);
+    }
+    pts.push([-w * 0.95, y, F - e], [-w, y, F - e * 0.55], [-w, y, F]);
+    return pts;
+  });
+  out.push(piece(loft(hull), willow));
+  out.push(piece(loft(ys.map((y) => [[-halfW(y), y, F], [halfW(y), y, F]])), willow)); // the face
+  out.push(piece(fan(hull[hull.length - 1].concat([hull[hull.length - 1][0]]), false), willow)); // toe
+  // toe guard: a dark band round the bottom of the blade
+  const tg = ys.filter((y) => y < Y1 + 0.03);
+  out.push(piece(loft(tg.map((y) => hull[ys.indexOf(y)].map((p) => {
+    const x = p[0] * 1.012, z = F - (F - p[2]) * 1.02 + 0.0004; return [x, y, z];
+  }))), '#2a2622'));
+  // handle: cane below the grip, bound where it is spliced into the blade; rubber grip with ribs
+  out.push(piece(G.cyl(0.0165, 0.0175, 0.06, 14), willow, [0, -0.19, 0]));
+  out.push(piece(G.cyl(0.0172, 0.0172, 0.03, 14), '#e8e2d2', [0, -0.205, -0.001])); // binding
+  out.push(piece(G.cyl(0.0185, 0.0178, 0.215, 16), grip, [0, -0.0525, 0]));
+  const rib = '#' + new THREE.Color(grip).multiplyScalar(0.72).getHexString();
+  for (let k = 0; k < 9; k++) out.push(piece(G.cyl(0.0189, 0.0189, 0.004, 16), rib, [0, -0.15 + k * 0.024, 0]));
+  out.push(piece(G.ball(0.0185, 14, 8), grip, [0, 0.055, 0], [0, 0, 0], [1, 0.45, 1])); // end of the grip
+  out.push(piece(G.cyl(0.0195, 0.0185, 0.008, 16), rib, [0, -0.16, 0])); // grip collar
+  // splice: the V of the handle running into the back of the blade
+  out.push(piece(G.box(0.03, 0.13, 0.002), '#' + new THREE.Color(willow).multiplyScalar(0.86).getHexString(), [0, Y0 - 0.06, F - spine(Y0 - 0.06) - 0.0012], [-0.07, 0, 0], [1, 1, 1]));
+  // face stickers: the maker's panel under the shoulders, and a small one near the toe
+  out.push(piece(G.box(0.088, 0.15, 0.0012), sticker, [0, -0.345, F + 0.0006]));
+  out.push(piece(G.box(0.07, 0.018, 0.0014), stickerHi, [0, -0.33, F + 0.0008]));
+  out.push(piece(G.box(0.05, 0.006, 0.0014), stickerHi, [0, -0.38, F + 0.0008]));
+  out.push(piece(G.box(0.06, 0.034, 0.0012), sticker, [0, -0.7, F + 0.0006]));
+  // back sticker along the spine
+  for (const [y, h] of [[-0.36, 0.1], [-0.47, 0.12]]) {
+    const z = F - spine(y) - 0.0007, slope = (spine(y + 0.02) - spine(y - 0.02)) / 0.04;
+    out.push(piece(G.box(0.03, h, 0.0012), y > -0.4 ? stickerHi : sticker, [0, y, z], [-Math.atan(slope), 0, 0]));
+  }
+  // edge stickers
+  for (const sx of [1, -1]) out.push(piece(G.box(0.0012, 0.1, 0.014), sticker, [sx * (halfW(-0.42) + 0.0005), -0.42, F - 0.012]));
+  for (const g of out) if (g.attributes.uv) g.deleteAttribute('uv');
+  return mergeGeometries(out, false);
 }
 
 // ------------------------------------------------------------------ jersey texture
@@ -119,6 +609,13 @@ function torsoProfile() {
   return pts;
 }
 const TORSO_PTS = torsoProfile();
+/** the torso's radius (before the width and depth scaling) at height y in the spine's frame, 0 outside it */
+function torsoR(y) {
+  if (y < TORSO_Y0 || y > TORSO_Y1) return 0;
+  const i = Math.min(TORSO_PTS.length - 2, Math.floor(((y - TORSO_Y0) / (TORSO_Y1 - TORSO_Y0)) * (TORSO_PTS.length - 1)));
+  const a = TORSO_PTS[i], b = TORSO_PTS[i + 1], u = (y - a.y) / (b.y - a.y);
+  return a.x + (b.x - a.x) * u;
+}
 
 // ------------------------------------------------------------------ poses & clips
 const STAND = { shL: [0, 0, 0.1], shR: [0, 0, -0.1], elL: [-0.15, 0, 0], elR: [-0.15, 0, 0] };
@@ -151,6 +648,13 @@ const KEEP = {
   shL: [-0.95, 0, -0.18], shR: [-0.95, 0, 0.18], elL: [-0.5, 0, 0], elR: [-0.5, 0, 0],
 };
 
+// keeper between balls: standing, bent forward with the gloves resting on his knees
+const KEEP_WAIT = {
+  hy: -0.1, spine: [0.5, 0, 0], neck: [-0.5, 0, 0],
+  hipL: [-0.55, 0, 0.2], knL: [0.7, 0, 0], hipR: [-0.55, 0, -0.2], knR: [0.7, 0, 0],
+  shL: [-0.32, 0, -0.1], shR: [-0.32, 0, 0.1], elL: [-0.12, 0, 0], elR: [-0.12, 0, 0],
+};
+
 function lerpPose(a, b, t) {
   const out = {};
   for (const j of JOINTS) {
@@ -158,13 +662,45 @@ function lerpPose(a, b, t) {
     out[j] = [pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t, pa[2] + (pb[2] - pa[2]) * t];
   }
   out.hy = (a.hy || 0) + ((b.hy || 0) - (a.hy || 0)) * t;
-  if (a.bat && b.bat) {
-    out.bat = {};
-    for (const k of BAT_KEYS) {
-      const pa = a.bat[k] || BAT_DEF[k], pb = b.bat[k] || BAT_DEF[k];
-      out.bat[k] = [pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t, pa[2] + (pb[2] - pa[2]) * t];
-    }
-  } else out.bat = b.bat || null;
+  out.bat = a.bat && b.bat ? lerpBat(a.bat, b.bat, t) : b.bat || null;
+  return out;
+}
+/**
+ * In-between of two bat placements. A straight line between them would often carry the blade through
+ * the batter (a pull's contact in front to its finish over the shoulder, a raised bat coming down), so:
+ * the blade turns as a rigid body (slerp of its direction and face), and the hands travel round the
+ * batter (cylindrical about the body's axis, going round the front), the blade hanging off them.
+ */
+const _bqa = new THREE.Quaternion(), _bqb = new THREE.Quaternion(), _bm = new THREE.Matrix4();
+const _bx = new THREE.Vector3(), _by = new THREE.Vector3(), _bz = new THREE.Vector3();
+function batQuat(bat, q) {
+  _by.fromArray(bat.d).normalize();
+  _bz.fromArray(bat.f).addScaledVector(_by, -_bz.fromArray(bat.f).dot(_by)).normalize();
+  _bx.crossVectors(_by, _bz);
+  return q.setFromRotationMatrix(_bm.makeBasis(_bx, _by, _bz));
+}
+const gripOf = (b) => [b.s[0] - 0.56 * b.d[0] - 0.025 * b.f[0], b.s[1] - 0.56 * b.d[1] - 0.025 * b.f[1], b.s[2] - 0.56 * b.d[2] - 0.025 * b.f[2]];
+function lerpBat(A, B, t) {
+  const out = {};
+  for (const k of ['pl', 'pr']) {
+    const pa = A[k] || BAT_DEF[k], pb = B[k] || BAT_DEF[k];
+    out[k] = [pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t, pa[2] + (pb[2] - pa[2]) * t];
+  }
+  batQuat(A, _bqa).slerp(batQuat(B, _bqb), t);
+  const d = _by.set(0, 1, 0).applyQuaternion(_bqa).toArray(), f = _bz.set(0, 0, 1).applyQuaternion(_bqa).toArray();
+  const ga = gripOf(A), gb = gripOf(B);
+  const ra = Math.hypot(ga[0], ga[2]), rb = Math.hypot(gb[0], gb[2]);
+  const thA = Math.atan2(ga[2], ga[0]);
+  let dth = wrapAngle(Math.atan2(gb[2], gb[0]) - thA);
+  // the short way round; only when the two ways are close to even (about half a turn) take the one that
+  // passes in front of the body (+z). Going the long way whips the bat right round through the batter
+  // (a pull / sweep / flick finish over the shoulder easing out to the relaxed bat).
+  const alt = dth > 0 ? dth - Math.PI * 2 : dth + Math.PI * 2;
+  if (Math.abs(dth) > 2.5 && Math.sin(thA + alt / 2) > Math.sin(thA + dth / 2) + 0.3) dth = alt;
+  const th = thA + dth * t, r = ra + (rb - ra) * t, y = ga[1] + (gb[1] - ga[1]) * t;
+  const g = [r * Math.cos(th), y, r * Math.sin(th)];
+  out.d = d; out.f = f;
+  out.s = [g[0] + 0.56 * d[0] + 0.025 * f[0], g[1] + 0.56 * d[1] + 0.025 * f[1], g[2] + 0.56 * d[2] + 0.025 * f[2]];
   return out;
 }
 const ARM_JOINTS = ['shL', 'elL', 'shR', 'elR'];
@@ -173,12 +709,19 @@ const ARM_JOINTS = ['shL', 'elL', 'shR', 'elR'];
 const BAT_KEYS = ['s', 'd', 'f', 'pl', 'pr'];
 const BAT_DEF = { pl: [0.45, -1, 0.55], pr: [-0.4, -1, 0.15] };
 
+// easing of a keyframe segment (named on the key that ends it): 'in' speeds up into the key (a swing
+// into contact), 'out' leaves the previous key at speed and slows (the follow-through after it), 'lin'
+// constant; default eases in and out (starts and stops)
+// (cubic Hermite curves arriving at / leaving the key at 0.9 x the average speed: the bat keeps moving
+// through contact without whipping past it, so a slightly mistimed swing still meets the ball)
+const KV = 0.9, hin = (u) => (KV - 2) * u * u * u + (3 - KV) * u * u;
+const EASE = { in: hin, out: (u) => 1 - hin(1 - u), lin: (u) => u };
 function keyframes(keys) {
   return (t) => {
     if (t <= keys[0][0]) return keys[0][1];
     for (let i = 0; i < keys.length - 1; i++) {
-      const [t0, p0] = keys[i], [t1, p1] = keys[i + 1];
-      if (t <= t1) return lerpPose(p0, p1, smooth((t - t0) / (t1 - t0)));
+      const [t0, p0] = keys[i], [t1, p1, ease] = keys[i + 1];
+      if (t <= t1) return lerpPose(p0, p1, (EASE[ease] || smooth)((t - t0) / (t1 - t0)));
     }
     return keys[keys.length - 1][1];
   };
@@ -231,8 +774,27 @@ const BACK_ACROSS = { hy: -0.16, hips: [0, -0.05, 0], hipL: [-0.3, 0.2, 0.26], k
 const PULL_PIVOT = { hy: -0.14, hips: [0, 0.85, 0], hipL: [-0.8, 0.3, 0.4], knL: [1.15, 0, 0], hipR: [-0.35, -0.55, -0.14], knR: [0.6, 0, 0] };
 const PULL_FINISH = { hy: -0.1, hips: [0, 1.35, 0], hipL: [-0.5, 0.5, 0.35], knL: [0.8, 0, 0], hipR: [-0.25, -0.9, -0.12], knR: [0.5, 0, 0] };
 // sweep: front knee bent over the line, back knee down on the turf
-const SWEEP_FEET = { hy: -0.42, hips: [0, 0.35, 0], hipL: [-1.25, 0.9, 0.2], knL: [1.55, 0, 0], hipR: [0.3, 0.2, -0.3], knR: [1.95, 0, 0] };
+// sweep: down low, front thigh level and shin upright, the back knee almost on the turf with the shin lying back along it
+const SWEEP_FEET = { hy: -0.5, hips: [0, 0.35, 0], hipL: [-1.45, 0.9, 0.2], knL: [1.7, 0, 0], hipR: [0.1, 0.2, -0.28], knR: [1.72, 0, 0] };
 const SCOOP_FEET = { hy: -0.3, hips: [0, 0.55, 0], hipL: [-0.95, 0.6, 0.25], knL: [1.25, 0, 0], hipR: [-0.2, -0.3, -0.2], knR: [1.1, 0, 0] };
+
+const rotY = (v, t) => [v[0] * Math.cos(t) + v[2] * Math.sin(t), v[1], -v[0] * Math.sin(t) + v[2] * Math.cos(t)];
+/**
+ * After the shot: the follow-through is held for a moment, then the batter comes out of it, bat
+ * lowered in front of him, standing up and turned to watch where the ball went (a = shot angle).
+ */
+function relaxPose(st, a = 0) {
+  const total = clamp(Math.PI / 2 - a, -0.2, 2.6); // yaw that faces the ball's direction
+  const hipsY = total * 0.3;
+  const spineY = Math.max(total * 0.3, total - hipsY - 1.3);
+  const neckY = total - hipsY - spineY;
+  const turn = hipsY + spineY;
+  return merge(st, {
+    hy: -0.05, hips: [0, hipsY, 0], spine: [0.2, spineY, 0], neck: [-0.18, neckY, 0],
+    hipL: [-0.14, 0.15, 0.16], knL: [0.24, 0, 0], hipR: [-0.12, -0.1, -0.14], knR: [0.22, 0, 0],
+    bat: BAT(rotY([0.04, 0.92, 0.3], turn), rotY([0.08, -1, 0.18], turn), rotY([1, 0, 0.35], turn), rotY([0.5, -1, 0.6], turn), rotY([-0.2, -1, 0.4], turn)),
+  });
+}
 
 /** contact-pose correction found by Humanoid.aimShot: hand height (up < 0 raises), crouch dh, lean */
 const aimed = (pose, aim) => {
@@ -266,10 +828,12 @@ function driveClip({ a = 0, style = 0, aim = null, stride = FRONT_STRIDE, finish
   const end = finish === 'wrap'
     ? merge(st, stride, { spine: [0.3, 0.5, -0.2], neck: [-0.25, 0.4, 0], hips: [0, 0.6, 0],
       bat: BAT([0.38, 1.12, -0.12], [-0.55, 0.15, -0.8], [0.1, 1, 0], [0.6, -0.3, -0.6], [-0.2, -1, -0.3]) })
+    // high finish along the line of the shot: hands above the front shoulder, the bat up with its face
+    // still towards where the ball went (not wrapped round the neck to the leg side)
     : merge(st, DRIVE_THROUGH, { hips: [0, 0.45 + av * 0.3, 0], spine: [0.2, 0.35 + av * 0.35, -0.12], neck: [-0.2, 0.7 - av * 0.3, 0],
-      bat: BAT([0.3 + av * 0.05, loft ? 1.75 : 1.6, 0.18 - av * 0.05], [-0.45, 0.62, -0.62 - av * 0.2], [0.2, -0.3, -1], [0.9, 0.6, 0.1], [0.1, -1, 0.3]) });
-  const hold = merge(end, { bat: { ...end.bat, s: [end.bat.s[0] - 0.03, end.bat.s[1] - 0.04, end.bat.s[2]] } });
-  return keyframes([[0, liftOf(st)], [0.11, top], [0.2, aimed(contact, aim)], [0.4, end], [0.85, hold]]);
+      bat: BAT([0.36 + av * 0.04, loft ? 1.72 : 1.6, 0.26 + av * 0.12], [-0.3, 0.94, 0.12 + av * 0.25], [Math.cos(av * 0.9), 0.15, Math.sin(av * 0.9)], [0.9, 0.6, 0.3], [0.2, -1, 0.4]) });
+  const hold = merge(end, { bat: { ...end.bat, s: [end.bat.s[0] - 0.04, end.bat.s[1] - 0.05, end.bat.s[2]] } });
+  return keyframes([[0, liftOf(st)], [0.11, top], [0.2, aimed(contact, aim), 'in'], [0.4, end, 'out'], [0.62, hold], [1.65, relaxPose(st, a)]]);
 }
 
 /**
@@ -298,7 +862,7 @@ function horizClip({ kind, a = 0, high = false, style = 0, aim = null }) {
       : BATS([0.32, y, 0.72], flatBlade(av, 0.4), faceTo(av, 0.35), [0.5, -1, 0.6], [-0.2, -1, 0.5]) });
     to = merge(st, feet, { spine: [up ? 0.12 : 0.35, -0.3, 0.05], neck: [-0.3, 1.2, 0], bat: up
       ? BAT([-0.05, 1.7, 0.42], [-0.5, 0.82, 0.25], [0.1, 0.3, 1], [0.6, -0.6, 0.7], [-0.6, -0.8, 0.2])
-      : BAT([0.18, 1.15, 0.5], [-0.5, -0.35, -0.8], [0.1, -1, 0.1], [0.5, -1, 0.5], [-0.3, -1, 0.3]) });
+      : BAT([0.24, 1.1, 0.62], [-0.68, -0.45, -0.52], [0.1, -1, 0.1], [0.5, -1, 0.5], [-0.3, -1, 0.3]) });
   } else if (kind === 'sweep') {
     const av = clamp(a, -2.6, -0.6) * 0.5;
     feet = SWEEP_FEET;
@@ -314,16 +878,17 @@ function horizClip({ kind, a = 0, high = false, style = 0, aim = null }) {
     to = merge(st, feet, { spine: [0.45, 0.2, -0.1], neck: [-0.2, 0.9, 0], bat: BAT([0.12, 1.2, 0.2], [-0.75, 0.62, -0.1], [-0.2, 0.3, -1], [0.6, -0.8, 0.3], [-0.4, -1, 0.2]) });
   }
   const hold = merge(to, { bat: { ...to.bat, s: [to.bat.s[0], to.bat.s[1] - 0.03, to.bat.s[2]] } });
-  return keyframes([[0, liftOf(st)], [0.12, from], [0.2, aimed(contact, aim)], [0.38, to], [0.85, hold]]);
+  return keyframes([[0, liftOf(st)], [0.12, from], [0.2, aimed(contact, aim), 'in'], [0.38, to, 'out'], [0.58, hold], [1.55, relaxPose(st, a)]]);
 }
 
 /** forward defence: big stride to the pitch, head over the ball, bat angled down with soft hands */
-function defendClip({ style = 0, aim = null }) {
+function defendClip({ style = 0, aim = null, a = 0 }) {
   const st = STANCES[style] || STANCE;
   const block = aimed(merge(st, FRONT_STRIDE, { hy: -0.22, spine: [0.48, 0.05, -0.38], neck: [-0.45, 0.95, 0],
     bat: BATS([0.46, 0.3, 0.3], [-0.38, -0.92, 0], [1, -0.3, 0.1], [1, 0.5, 0.25], [-0.3, -1, 0.45]) }), aim);
   const top = merge(st, { hy: -0.1, bat: BAT([-0.06, 1.12, 0.26], [-0.4, 0.88, 0.1], [0.4, 0.1, 1], [0.8, -0.6, 0.5], [-0.6, -1, 0]) });
-  return keyframes([[0, liftOf(st)], [0.1, top], [0.2, block], [0.8, block]]);
+  const held = merge(block, { bat: { ...block.bat, s: [block.bat.s[0] - 0.03, block.bat.s[1] - 0.01, block.bat.s[2]] } });
+  return keyframes([[0, liftOf(st)], [0.1, top], [0.2, block], [0.6, held], [1.3, relaxPose(st, a * 0.5)]]);
 }
 
 /** leave: front pad across, hands and bat lifted high out of the line */
@@ -331,7 +896,10 @@ function leaveClip({ style = 0 }) {
   const st = STANCES[style] || STANCE;
   const up = merge(st, { hy: -0.12, hipL: [-0.45, 0.65, 0.12], knL: [0.55, 0, 0], spine: [0.28, -0.15, -0.1], neck: [-0.25, 1.2, 0],
     bat: BAT([-0.02, 1.78, 0.18], [-0.35, 0.9, -0.25], [0.3, 0, 1], [0.7, 0.3, 0.6], [-0.5, -0.2, 0.6]) });
-  return keyframes([[0, liftOf(st)], [0.2, up], [0.9, up]]);
+  // then lowered: the toe dropping behind, past the back hip, before the bat comes back to the side
+  const down = merge(st, { hy: -0.08, spine: [0.22, -0.1, -0.05], neck: [-0.2, 1.1, 0],
+    bat: BAT([0.02, 1.32, 0.34], [-0.55, -0.72, 0.4], [0.55, -0.2, 0.8], [0.6, -0.6, 0.6], [-0.4, -1, 0.3]) });
+  return keyframes([[0, liftOf(st)], [0.2, up], [0.7, up], [1.0, down], [1.35, relaxPose(st, -0.3)]]);
 }
 
 /** stance with an occasional bat tap and gentle breathing */
@@ -349,16 +917,32 @@ function stanceFn({ style = 0 }) {
   };
 }
 
+/**
+ * Fast bowling action (right-armer; clip time, release at 0.67 s):
+ * last run-up stride -> take-off into the bound, both hands rising together to the chin -> gather
+ * at the top of the bound, ball hand highest -> back foot lands side-on: the front arm reaches high
+ * at the batter while the bowling arm drops down and back -> front foot braces: the front arm pulls
+ * down to the hip as the bowling arm comes up behind -> release with the arm straight over the top
+ * -> follow-through, the arm sweeping down across the body -> a couple of strides running on.
+ */
 function fastBowlClip({ arm = 0 }) {
   return keyframes([
     [0, { spine: [0.25, 0, 0], shL: [-0.6, 0, 0.1], shR: [0.6, 0, -0.1], elL: [-1.2, 0, 0], elR: [-1.2, 0, 0], hipL: [-0.6, 0, 0], knL: [0.7, 0, 0], hipR: [0.5, 0, 0], knR: [0.9, 0, 0] }],
-    // big leap into the gather
-    [0.18, { hy: 0.16, spine: [-0.3, -0.85, 0], neck: [0, 0.75, 0], shL: [-3.0, 0, 0.25], elL: [-0.15, 0, 0], shR: [0.75, 0, -0.35], elR: [-0.2, 0, 0], hipL: [-1.1, 0, 0], knL: [1.1, 0, 0], hipR: [0.35, 0, 0], knR: [1.0, 0, 0] }],
-    [0.3, { hy: 0.05, spine: [-0.35, -0.9, 0], neck: [0, 0.8, 0], shL: [-2.9, 0, 0.3], elL: [-0.1, 0, 0], shR: [1.2, 0, -0.35], elR: [-0.1, 0, 0], hipL: [-0.9, 0, 0], knL: [0.2, 0, 0], hipR: [0.4, 0, 0], knR: [0.5, 0, 0] }],
-    [0.42, { hy: 0, spine: [0.3, 0.3, 0], neck: [0, 0, 0], shL: [0.45, 0, 0.35], elL: [-0.7, 0, 0], shR: [3.45, 0, -0.12 + arm], elR: [0, 0, 0], hipL: [-0.6, 0, 0], knL: [0.05, 0, 0], hipR: [0.6, 0, 0], knR: [0.6, 0, 0] }],
-    // deep follow-through
-    [0.64, { hy: -0.16, spine: [0.8, 0.6, 0], neck: [-0.3, 0, 0], shL: [0.9, 0, 0.25], elL: [-0.7, 0, 0], shR: [4.85, 0, 0.55], elR: [-0.2, 0, 0], hipL: [-0.15, 0, 0], knL: [0.3, 0, 0], hipR: [-1.0, 0, 0], knR: [0.4, 0, 0] }],
-    [0.95, { hy: -0.05, spine: [0.35, 0.2, 0], shL: [0.3, 0, 0.15], shR: [5.6, 0, 0.1], elL: [-0.8, 0, 0], elR: [-0.8, 0, 0], hipL: [-0.3, 0, 0], knL: [0.4, 0, 0], hipR: [0.2, 0, 0], knR: [0.5, 0, 0] }],
+    // take-off: both hands coming up together
+    [0.12, { hy: 0.06, spine: [0.1, -0.3, 0], neck: [0, 0.3, 0], shL: [-1.6, 0, -0.1], elL: [-1.6, 0, 0], shR: [-1.5, 0, 0.25], elR: [-1.9, 0, 0], hipL: [-1.0, 0, 0], knL: [1.2, 0, 0], hipR: [0.4, 0, 0], knR: [0.4, 0, 0] }],
+    // gather at the top of the bound: ball at the chin, front arm going up, turning side-on
+    [0.26, { hy: 0.17, spine: [-0.05, -0.75, 0], neck: [0, 0.7, 0], shL: [-2.4, 0, 0.15], elL: [-0.9, 0, 0], shR: [-1.35, 0, 0.3], elR: [-2.0, 0, 0], hipL: [-1.2, 0, 0], knL: [1.3, 0, 0], hipR: [0.3, 0, 0], knR: [1.1, 0, 0] }],
+    // back foot lands: front arm high at the batter, bowling arm down and back
+    [0.41, { hy: 0.04, spine: [-0.35, -0.9, 0], neck: [0, 0.8, 0], shL: [-3.0, 0, 0.25], elL: [-0.1, 0, 0], shR: [0.85, 0, -0.3], elR: [-0.15, 0, 0], hipL: [-1.0, 0, 0], knL: [0.6, 0, 0], hipR: [0.35, 0, 0], knR: [0.6, 0, 0] }],
+    // front foot braces: front arm pulling down, bowling arm coming up behind
+    [0.55, { hy: 0, spine: [-0.18, -0.55, 0], neck: [0, 0.5, 0], shL: [-1.5, 0, 0.35], elL: [-0.5, 0, 0], shR: [2.25, 0, -0.25], elR: [0, 0, 0], hipL: [-0.75, 0, 0], knL: [0.08, 0, 0], hipR: [0.55, 0, 0], knR: [0.5, 0, 0] }],
+    // release: arm straight over the top, front arm tucked in at the side
+    [0.67, { hy: 0, spine: [0.3, 0.3, 0], neck: [0, 0, 0], shL: [0.45, 0, 0.35], elL: [-0.7, 0, 0], shR: [3.45, 0, -0.12 + arm], elR: [0, 0, 0], hipL: [-0.6, 0, 0], knL: [0.05, 0, 0], hipR: [0.6, 0, 0], knR: [0.6, 0, 0] }],
+    // follow-through: the arm sweeps down across the body, back leg swings through
+    [0.86, { hy: -0.16, spine: [0.8, 0.6, 0], neck: [-0.3, 0, 0], shL: [0.9, 0, 0.25], elL: [-0.7, 0, 0], shR: [4.85, 0, 0.55], elR: [-0.2, 0, 0], hipL: [-0.15, 0, 0], knL: [0.3, 0, 0], hipR: [-1.0, 0, 0], knR: [0.4, 0, 0] }],
+    // and running on: two strides, the arms back into a running swing
+    [1.03, { hy: -0.06, spine: [0.45, 0.3, 0], neck: [-0.15, 0, 0], shL: [0.5, 0, 0.15], elL: [-1.0, 0, 0], shR: [5.45, 0, 0.2], elR: [-0.9, 0, 0], hipL: [0.35, 0, 0], knL: [0.7, 0, 0], hipR: [-0.75, 0, 0], knR: [0.5, 0, 0] }],
+    [1.2, { hy: -0.02, spine: [0.25, 0.05, 0], shL: [-0.5, 0, 0.1], elL: [-1.2, 0, 0], shR: [6.75, 0, 0], elR: [-1.2, 0, 0], hipL: [-0.65, 0, 0], knL: [0.7, 0, 0], hipR: [0.4, 0, 0], knR: [0.9, 0, 0] }],
   ]);
 }
 
@@ -422,11 +1006,41 @@ const whipClip = keyframes([
   [0.6, { hy: -0.2, spine: [0.6, 0, 0], neck: [-0.4, 0, 0], shL: [-0.6, 0, -0.2], shR: [-0.6, 0, 0.1], elL: [-0.5, 0, 0], elR: [-0.4, 0, 0], hipL: [-0.5, 0, 0.2], knL: [0.6, 0, 0], hipR: [-0.4, 0, -0.2], knR: [0.5, 0, 0] }],
 ]);
 
-const DIVE_DOWN = { hy: -0.6, spine: [1.35, 0, 0], neck: [-1.0, 0, 0], shR: [-2.95, 0, 0.1], elR: [0, 0, 0], shL: [-2.7, 0, -0.15], elL: [-0.1, 0, 0], hipL: [0.55, 0, 0.05], knL: [0.35, 0, 0], hipR: [0.75, 0, -0.05], knR: [0.45, 0, 0] };
+// Diving for the crease: last stride low, launch forward with the bat arm stretched out, land on the
+// chest and forearm and slide with the bat flat along the turf over the line; stay down a moment
+// (head up, watching the stumps), then push up with the bat, onto one knee, and stand.
+const DIVE_GATHER = { hy: -0.15, hips: [0.4, 0, 0], spine: [0.35, 0, 0], neck: [-0.55, 0, 0], hipL: [-1.0, 0, 0.06], knL: [1.1, 0, 0], hipR: [0.45, 0, -0.06], knR: [0.7, 0, 0],
+  shL: [-0.9, 0, -0.35], elL: [-0.9, 0, 0], shR: [-1.2, 0, 0.1], elR: [-0.3, 0, 0],
+  bat: BATS([-0.14, 0.45, 1.05], [0, -0.55, 1], [-1, 0, 0], [0.5, -1, 0.6], [-0.4, -1, -0.2]) };
+const DIVE_STRETCH = { hy: -0.4, hips: [1.15, 0, 0], spine: [0.12, 0, 0], neck: [-0.95, 0, 0], hipL: [0.12, 0, 0.08], knL: [0.45, 0, 0], hipR: [0.3, 0, -0.08], knR: [0.25, 0, 0],
+  shL: [-2.3, 0, -0.5], elL: [-0.3, 0, 0], shR: [-2.6, 0, 0.1], elR: [-0.1, 0, 0],
+  bat: BATS([-0.15, 0.12, 1.6], [0, -0.12, 1], [-1, 0, 0], [0, -1, 0], [-0.5, -1, 0]) };
+const DIVE_PRONE = { hy: -0.6, hips: [1.52, 0, 0], spine: [0.02, 0, 0], neck: [-1.05, 0, 0], hipL: [0.02, 0, 0.1], knL: [0.25, 0, 0], hipR: [0.02, 0, -0.1], knR: [0.4, 0, 0],
+  shL: [-2.05, 0, -0.75], elL: [-0.7, 0, 0], shR: [-2.6, 0, 0.1], elR: [-0.1, 0, 0],
+  bat: BATS([-0.16, 0.05, 1.62], [0, -0.03, 1], [-1, 0, 0], [0, -1, 0], [-0.5, -1, 0]) };
+// still down, head turned to the stumps / umpire
+const DIVE_LOOK = merge(DIVE_PRONE, { neck: [-1.0, 0.45, 0], knL: [0.35, 0, 0], knR: [0.5, 0, 0] });
+// hands under the shoulders, chest coming up, knees drawn in; the bat is the prop
+const DIVE_PUSH = { hy: -0.5, hips: [1.15, 0, 0], spine: [-0.2, 0, 0], neck: [-0.75, 0, 0], hipL: [-0.5, 0, 0.12], knL: [1.5, 0, 0], hipR: [-0.35, 0, -0.12], knR: [1.4, 0, 0],
+  shL: [-1.3, 0, -0.25], elL: [-0.25, 0, 0], shR: [-1.3, 0, 0.2], elR: [-0.2, 0, 0],
+  bat: BATS([-0.2, 0.22, 0.78], [0, -1, 0.35], [-1, 0, 0], [0, -1, 0], [-0.5, -1, 0]) };
+// up on one knee, leaning on the bat
+const DIVE_KNEEL = { hy: -0.42, hips: [0.22, 0, 0], spine: [0.38, 0, 0], neck: [-0.35, 0, 0], hipL: [-1.45, 0, 0.1], knL: [1.55, 0, 0], hipR: [0.3, 0, -0.1], knR: [1.65, 0, 0],
+  shL: [-0.35, 0, -0.15], elL: [-0.9, 0, 0], shR: [-0.7, 0, 0.15], elR: [-0.3, 0, 0],
+  bat: BATS([-0.2, 0.24, 0.55], [0.05, -1, 0.12], [-1, 0, 0], [-0.2, -1, 0.3], [-0.5, -1, 0.2]) };
+const DIVE_UP = { hy: -0.03, hips: [0.04, 0, 0], spine: [0.18, 0, 0], neck: [-0.12, 0, 0], hipL: [-0.15, 0, 0.08], knL: [0.25, 0, 0], hipR: [-0.08, 0, -0.08], knR: [0.18, 0, 0],
+  shL: [0.05, 0, 0.15], elL: [-0.35, 0, 0], shR: [-0.35, 0, 0.12], elR: [-0.25, 0, 0],
+  bat: BATS([-0.18, 0.32, 0.3], [0.02, -1, 0.1], [-1, 0, 0], [-0.2, -1, 0.3], [-0.5, -1, 0.2]) };
 const batDiveClip = keyframes([
-  [0, { hy: -0.05, spine: [0.5, 0, 0], shR: [-1.2, 0, 0], elR: [-0.4, 0, 0], shL: [-0.9, 0, 0], hipL: [-0.6, 0, 0], knL: [0.5, 0, 0], hipR: [0.4, 0, 0], knR: [0.6, 0, 0] }],
-  [0.28, DIVE_DOWN],
-  [2.0, DIVE_DOWN],
+  [0, DIVE_GATHER],
+  [0.2, DIVE_STRETCH],
+  [0.36, DIVE_PRONE],
+  [0.85, DIVE_PRONE],
+  [1.35, DIVE_LOOK],
+  [1.8, DIVE_PUSH],
+  [2.3, DIVE_KNEEL],
+  [2.85, DIVE_UP],
+  [3.1, DIVE_UP],
 ]);
 
 function diveClip(side) {
@@ -449,8 +1063,8 @@ const fistPump = (t) => {
   return { hy: -0.06 + k * 0.04, spine: [0.2 - k * 0.25, 0, 0], neck: [-0.2, 0, 0], shR: [-1.6 - k * 1.1, 0, -0.2], elR: [-1.9 + k * 1.4, 0, 0], shL: [-0.3, 0, 0.3], elL: [-0.9, 0, 0], hipL: [-0.4, 0, 0.15], knL: [0.6, 0, 0], hipR: [-0.2, 0, -0.15], knR: [0.4, 0, 0] };
 };
 const clap = (t) => {
-  const k = Math.sin(t * 18);
-  return { hy: -0.05, spine: [0.15, 0, 0], neck: [-0.15, 0, 0], shL: [-1.25, 0, -0.35 + k * 0.25], shR: [-1.25, 0, 0.35 - k * 0.25], elL: [-0.9, 0, 0], elR: [-0.9, 0, 0], hipL: [-0.15, 0, 0.12], knL: [0.25, 0, 0], hipR: [-0.15, 0, -0.12], knR: [0.25, 0, 0] };
+  const k = Math.sin(t * 15);
+  return { hy: -0.05, spine: [0.15, 0, 0], neck: [-0.15, 0, 0], shL: [-0.75, 0, -0.3 + k * 0.1], shR: [-0.75, 0, 0.3 - k * 0.1], elL: [-1.35 - k * 0.08, 0, 0], elR: [-1.35 - k * 0.08, 0, 0], hipL: [-0.15, 0, 0.12], knL: [0.25, 0, 0], hipR: [-0.15, 0, -0.12], knR: [0.25, 0, 0] };
 };
 const appeal = (t) => ({ hy: 0.02, spine: [-0.2, 0, 0], neck: [-0.4, 0, 0], shL: [-2.5, 0, 0.6 + Math.sin(t * 9) * 0.1], shR: [-2.5, 0, -0.6], elL: [-0.1, 0, 0], elR: [-0.1, 0, 0] });
 const dejected = { spine: [0.35, 0, 0], neck: [0.5, 0, 0], shL: [0.15, 0, 0.55], elL: [-1.8, 0, 0], shR: [0.15, 0, -0.55], elR: [-1.8, 0, 0] };
@@ -535,7 +1149,9 @@ function spinRunPose(phase, speed, style) {
 
 const umpireOut = { shR: [-3.05, 0, 0.1], elR: [0, 0, 0], shL: [0, 0, 0.1], elL: [-0.15, 0, 0] };
 const umpireSix = { shR: [-3.0, 0, -0.15], shL: [-3.0, 0, 0.15], elL: [0, 0, 0], elR: [0, 0, 0] };
-const umpireFour = (t) => ({ shR: [-0.3 + Math.sin(t * 9) * 0.45, 0, -1.45], elR: [0, 0, 0], shL: [0, 0, 0.1], elL: [-0.15, 0, 0] });
+// four: the arm out in front at waist-to-chest height, waved from side to side across the body
+// (an arm held straight out sideways would be the no-ball signal)
+const umpireFour = (t) => ({ spine: [0.06, 0, 0], shR: [-1.2, 0, 0.25 + Math.sin(t * 6.5) * 0.55], elR: [-0.18, 0, 0], shL: [0, 0, 0.1], elL: [-0.15, 0, 0] });
 // referral to the third umpire: both index fingers draw a TV screen in the air
 // drawn once, deliberately (2 s), then the hands stay together at the bottom of the "screen"
 const umpireTV = (t) => {
@@ -554,23 +1170,25 @@ const CLIPS = {
   stanceLift: (p) => ({ fn: () => liftOf(STANCES[p.style || 0] || STANCE), dur: 1, loop: true }),
   ready: () => ({ fn: () => READY, dur: 1, loop: true }),
   keep: () => ({ fn: () => KEEP, dur: 1, loop: true }),
+  // between balls: hands on knees, breathing, the odd look round the field
+  keepWait: () => ({ fn: (t) => merge(KEEP_WAIT, { spine: [0.5 + Math.sin(t * 1.6) * 0.02, 0, 0], neck: [-0.5, Math.sin(t * 0.5) * 0.25, 0] }), dur: Math.PI * 4, loop: true }),
   keepRise: () => ({ fn: keyframes([[0, KEEP], [0.25, CATCH]]), dur: 0.25 }),
-  drive: (p) => ({ fn: driveClip(p), dur: 0.85 }),
+  drive: (p) => ({ fn: driveClip(p), dur: 1.65 }),
   // down on one knee, bat swept flat across the line to leg
-  sweep: (p) => ({ fn: horizClip({ ...p, kind: 'sweep' }), dur: 0.9 }),
+  sweep: (p) => ({ fn: horizClip({ ...p, kind: 'sweep' }), dur: 1.55 }),
   // short and wide: bat angled up to run the ball over the slips
-  upperCut: (p) => ({ fn: horizClip({ ...p, kind: 'upperCut' }), dur: 0.85 }),
+  upperCut: (p) => ({ fn: horizClip({ ...p, kind: 'upperCut' }), dur: 1.55 }),
   // full ball: crouch and flip it over the keeper
-  scoop: (p) => ({ fn: horizClip({ ...p, kind: 'scoop' }), dur: 0.85 }),
+  scoop: (p) => ({ fn: horizClip({ ...p, kind: 'scoop' }), dur: 1.55 }),
   // wristy whip off the pads through midwicket
-  flick: (p) => ({ fn: driveClip({ ...p, finish: 'wrap' }), dur: 0.8 }),
+  flick: (p) => ({ fn: driveClip({ ...p, finish: 'wrap' }), dur: 1.65 }),
   // big front stride and a high finish through the covers
-  coverDrive: (p) => ({ fn: driveClip({ ...p, stride: COVER_STRIDE }), dur: 0.9 }),
-  pull: (p) => ({ fn: horizClip({ ...p, kind: 'pull' }), dur: 0.85 }),
-  cut: (p) => ({ fn: horizClip({ ...p, kind: 'cut' }), dur: 0.85 }),
-  defend: (p) => ({ fn: defendClip(p), dur: 0.8 }),
-  leave: (p) => ({ fn: leaveClip(p), dur: 0.9 }),
-  bowl: (p) => ({ fn: fastBowlClip(p), dur: 0.95 }),
+  coverDrive: (p) => ({ fn: driveClip({ ...p, stride: COVER_STRIDE }), dur: 1.65 }),
+  pull: (p) => ({ fn: horizClip({ ...p, kind: 'pull' }), dur: 1.55 }),
+  cut: (p) => ({ fn: horizClip({ ...p, kind: 'cut' }), dur: 1.55 }),
+  defend: (p) => ({ fn: defendClip(p), dur: 1.3 }),
+  leave: (p) => ({ fn: leaveClip(p), dur: 1.35 }),
+  bowl: (p) => ({ fn: fastBowlClip(p), dur: 1.2 }),
   bowlSpin: (p) => ({ fn: spinBowlClip(p), dur: 0.95 }),
   throw: () => ({ fn: throwClip, dur: 0.5 }),
   throwUnder: () => ({ fn: throwUnderClip, dur: 0.45 }),
@@ -578,7 +1196,7 @@ const CLIPS = {
   catch: () => ({ fn: () => CATCH, dur: 1, loop: true }),
   lowcatch: () => ({ fn: () => LOWCATCH, dur: 1, loop: true }),
   whip: () => ({ fn: whipClip, dur: 0.6 }),
-  batDive: () => ({ fn: batDiveClip, dur: 2.0 }),
+  batDive: () => ({ fn: batDiveClip, dur: 3.1, groundBody: true }),
   dive: (p) => ({ fn: diveClip(p.side || 1), dur: 0.95 }),
   celebrate: () => ({ fn: celebrate, dur: Math.PI * 2, loop: true }),
   fistPump: () => ({ fn: fistPump, dur: (Math.PI * 2 / 9) * 4, loop: true }),
@@ -606,10 +1224,13 @@ const CLIPS = {
   shakeHead: () => ({ fn: (t) => ({ neck: [0, Math.sin(t * 9) * 0.35, 0], shL: [0, 0, 0.1], shR: [0, 0, -0.1] }), dur: 1.2, loop: true }),
 };
 
+/** every animation clip name (the dev character viewer lists them) */
+export const CLIP_NAMES = Object.keys(CLIPS);
+
 export class Humanoid {
   /**
    * opts: { shirt, secondary, trousers, skin, head: 'helmet'|'cap'|'hat'|'none', gearColor, hatColor,
-   *         pads, gloves, bat, keeper, umpire, longSleeve, batColor, gripColor,
+   *         pads, gloves, bat, keeper, umpire, longSleeve, batColor, gripColor, stickerColor, stickerHi, gloveColor,
    *         name, number, plainShirt, look: { height, width, hair, hairColor, beard, shades, bands, longSleeve, stance, arm } }
    */
   constructor(o = {}) {
@@ -670,50 +1291,53 @@ export class Humanoid {
     // ---- head
     const hy = 0.14;
     add('neck', piece(G.cyl(0.045, 0.052, 0.12, 10), skin, [0, 0.03, 0]));
-    // skull, then a narrower jaw and chin so the head isn't a plain ball
-    add('neck', piece(G.ball(0.108, 16, 12), skin, [0, hy + 0.008, -0.004], [0, 0, 0], [0.9, 1.0, 0.98]));
-    add('neck', piece(G.ball(0.09, 14, 10), skin, [0, hy - 0.036, 0.016], [0, 0, 0], [0.86, 0.78, 0.92]));
-    add('neck', piece(G.ball(0.03, 10, 8), skin, [0, hy - 0.086, 0.06], [0, 0, 0], [1.2, 0.8, 0.9]));
-    // ears
-    add('neck', piece(G.ball(0.024, 8, 6), skin, [0.099, hy - 0.002, -0.006], [0, 0, 0], [0.55, 1.15, 0.9]));
-    add('neck', piece(G.ball(0.024, 8, 6), skin, [-0.099, hy - 0.002, -0.006], [0, 0, 0], [0.55, 1.15, 0.9]));
-    // eyes: whites, dark irises, and brows
-    for (const sx of [1, -1]) {
-      add('neck', piece(G.ball(0.0145, 10, 8), '#f3efe6', [sx * 0.036, hy + 0.017, 0.09], [0, 0, 0], [1.1, 0.68, 0.5]));
-      add('neck', piece(G.ball(0.0085, 8, 6), '#2a1a10', [sx * 0.035, hy + 0.017, 0.0965]));
-      add('neck', piece(G.box(0.036, 0.008, 0.012), hairC, [sx * 0.037, hy + 0.041, 0.096], [0.15, 0, sx * -0.12]));
-    }
-    // nose: bridge and tip
-    add('neck', piece(G.box(0.02, 0.042, 0.022), skin, [0, hy + 0.0, 0.1], [-0.28, 0, 0]));
-    add('neck', piece(G.ball(0.014, 8, 6), skinDark, [0, hy - 0.02, 0.112], [0, 0, 0], [1.25, 0.8, 1]));
-    // lips
-    add('neck', piece(G.box(0.042, 0.008, 0.012), '#7e4136', [0, hy - 0.044, 0.097]));
-    add('neck', piece(G.box(0.036, 0.01, 0.012), '#9a5547', [0, hy - 0.053, 0.094]));
-    if (look.beard) add('neck', piece(G.ball(0.1, 12, 8), hairC, [0, hy - 0.045, 0.012], [0, 0, 0], [0.98, 0.62, 0.92]));
-    if (look.shades && o.head !== 'helmet') add('neck', piece(G.box(0.17, 0.034, 0.02), '#0c0c10', [0, hy + 0.018, 0.103]));
-
+    const fz = (x, y) => faceZ(x, y) + HEAD_C.z; // front of the face, neck space (y relative to the head centre)
     const hair = look.hair || 'short';
-    if (o.head !== 'helmet' && hair !== 'bald') {
-      add('neck', piece(G.dome(0.115, Math.PI * 0.55), hairC, [0, hy + 0.006, -0.01]));
-      if (hair === 'spiky') for (let k = 0; k < 5; k++) add('neck', piece(G.cyl(0, 0.03, 0.07, 5), hairC, [(k - 2) * 0.035, hy + 0.11, -0.02 + (k % 2) * 0.03], [-0.3, 0, (k - 2) * 0.2]));
-      if (hair === 'bun') add('neck', piece(G.ball(0.045, 8, 6), hairC, [0, hy + 0.08, -0.09]));
-      if (hair === 'long') add('neck', piece(G.ball(0.1, 12, 8), hairC, [0, hy - 0.035, -0.05], [0, 0, 0], [1.0, 1.1, 0.75]));
+    const hasHair = o.head !== 'helmet' && hair !== 'bald';
+    add('neck', headPainted(skin, hairC, !!look.beard, hasHair));
+    const lid = '#' + new THREE.Color(skin).multiplyScalar(0.88).getHexString();
+    const lipC = '#' + new THREE.Color(skin).lerp(new THREE.Color('#8a4a42'), 0.32).getHexString();
+    const browC = '#' + new THREE.Color(hairC).lerp(new THREE.Color(skin), 0.15).getHexString();
+    // ears, close to the head
+    for (const sx of [1, -1]) add('neck', piece(G.ball(0.019, 10, 8), skin, [sx * 0.086, hy - 0.006, -0.01], [0, sx * 0.35, 0], [0.4, 1.15, 0.8]));
+    // eyes set into the sockets: almond whites, dark irises, upper lids; thin brows
+    for (const sx of [1, -1]) {
+      const ex = sx * 0.031, ey = 0.014, ez = fz(ex, ey);
+      add('neck', piece(G.ball(0.0105, 12, 8), '#ece6dc', [ex, hy + ey, ez - 0.003], [0, 0, 0], [1.3, 0.68, 0.5]));
+      add('neck', piece(G.ball(0.0066, 10, 8), '#2b1b12', [ex, hy + ey - 0.0005, ez - 0.0006], [0, 0, 0], [1, 1, 0.55]));
+      add('neck', piece(new THREE.SphereGeometry(0.0118, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), lid, [ex, hy + ey + 0.0032, ez - 0.0042], [-0.2, 0, 0], [1.25, 0.42, 0.55]));
+      const by = 0.033;
+      add('neck', seg([sx * 0.017, hy + by, fz(sx * 0.017, by) + 0.0006], [sx * 0.045, hy + by + 0.002, fz(sx * 0.045, by) + 0.0002], 0.0026, browC));
+    }
+    // nose: a bridge widening down to the tip, and the wings either side of it
+    const nz0 = fz(0, 0.022), nzT = fz(0, -0.016);
+    add('neck', cone([0, hy + 0.022, nz0 - 0.004], [0, hy - 0.011, nzT + 0.006], 0.0058, 0.0098, skin, 0.75));
+    add('neck', piece(G.ball(0.0092, 10, 8), skin, [0, hy - 0.014, nzT + 0.006], [0, 0, 0], [1.15, 0.88, 0.85]));
+    for (const sx of [1, -1]) add('neck', piece(G.ball(0.0072, 8, 6), skin, [sx * 0.0115, hy - 0.017, nzT + 0.0005], [0, 0, 0], [1, 0.8, 1]));
+    // mouth: a thin upper lip, a fuller lower lip, a dark line between
+    const mz = fz(0, -0.046);
+    add('neck', piece(G.ball(0.0125, 12, 8), lipC, [0, hy - 0.0425, mz - 0.0035], [0, 0, 0], [1.15, 0.26, 0.45]));
+    add('neck', piece(G.ball(0.0115, 12, 8), lipC, [0, hy - 0.0505, mz - 0.0035], [0, 0, 0], [1.05, 0.36, 0.5]));
+    add('neck', piece(G.box(0.024, 0.0012, 0.003), '#4a2a24', [0, hy - 0.0465, mz - 0.0004]));
+    if (look.shades && o.head !== 'helmet') {
+      for (const sx of [1, -1]) add('neck', piece(G.box(0.032, 0.02, 0.006), '#0c0c10', [sx * 0.031, hy + 0.015, fz(sx * 0.031, 0.015) + 0.006]));
+      add('neck', piece(G.box(0.17, 0.005, 0.005), '#0c0c10', [0, hy + 0.024, fz(0, 0.024) + 0.005]));
+    }
+    if (hasHair) {
+      // hair volume only where nothing covers it (under a cap or hat the hair is just painted on)
+      if (!o.head || o.head === 'none') add('neck', piece(hairShell(0.003, hair === 'short' || hair === 'spiky' ? 0.01 : 0.007), hairC));
+      if (hair === 'spiky' && (!o.head || o.head === 'none')) for (let k = 0; k < 5; k++) add('neck', piece(G.cyl(0, 0.024, 0.05, 5), hairC, [(k - 2) * 0.028, hy + 0.112, -0.01 + (k % 2) * 0.025], [-0.3, 0, (k - 2) * 0.2]));
+      if (hair === 'bun' && o.head !== 'hat') add('neck', piece(G.ball(0.04, 10, 8), hairC, [0, hy + 0.07, -0.1]));
+      if (hair === 'long') add('neck', piece(G.ball(0.088, 12, 8), hairC, [0, hy - 0.04, -0.045], [0, 0, 0], [0.98, 1.05, 0.72]));
     }
 
     if (o.head === 'helmet') {
-      add('neck', piece(G.dome(0.132, Math.PI * 0.56), gear, [0, hy + 0.008, -0.008]));
-      add('neck', piece(G.box(0.22, 0.018, 0.1), gear, [0, hy + 0.035, 0.12], [-0.12, 0, 0]));
-      add('neck', piece(G.box(0.13, 0.065, 0.02), gear, [0, hy - 0.07, -0.115], [0.25, 0, 0]));
-      add('neck', piece(G.ball(0.045, 10, 8), gear, [0.112, hy - 0.035, 0.02], [0, 0, 0], [0.45, 1, 1]));
-      add('neck', piece(G.ball(0.045, 10, 8), gear, [-0.112, hy - 0.035, 0.02], [0, 0, 0], [0.45, 1, 1]));
-      for (const [dy, rr] of [[-0.025, 0.118], [-0.06, 0.112], [-0.095, 0.1]]) {
-        add('neck', piece(G.torus(rr, 0.006, Math.PI), '#c9ced6', [0, hy + dy, 0], [Math.PI / 2, 0, 0]));
-      }
-      for (const x of [-0.045, 0, 0.045]) add('neck', piece(G.cyl(0.005, 0.005, 0.08, 5), '#c9ced6', [x, hy - 0.06, 0.112]));
+      for (const g of helmet(gear, sec)) add('neck', g);
     } else if (o.head === 'cap') {
-      add('neck', piece(G.dome(0.12, Math.PI * 0.47), gear, [0, hy + 0.015, 0]));
-      add('neck', piece(G.box(0.17, 0.014, 0.12), gear, [0, hy + 0.03, 0.125], [-0.15, 0, 0]));
-      add('neck', piece(G.ball(0.016, 6, 4), sec, [0, hy + 0.135, 0]));
+      // a fitted cap: crown hugging the skull, a curved peak over the eyes, a button on top
+      add('neck', piece(G.dome(0.1, Math.PI * 0.5), gear, [0, hy + 0.026, -0.004], [-0.14, 0, 0], [0.96, 0.86, 1.07]));
+      add('neck', piece(new THREE.CylinderGeometry(0.082, 0.082, 0.006, 20, 1, false, -Math.PI / 2, Math.PI), gear, [0, hy + 0.04, 0.062], [0.12, 0, 0], [0.95, 1, 0.85]));
+      add('neck', piece(G.ball(0.008, 6, 4), gear, [0, hy + 0.11, -0.012]));
     } else if (o.head === 'hat') {
       const hc = o.hatColor || '#f2ecd8';
       add('neck', piece(G.cyl(0.2, 0.2, 0.014, 20), hc, [0, hy + 0.055, 0]));
@@ -729,16 +1353,29 @@ export class Humanoid {
       if (!sleeve && !o.plainShirt) add('sh' + side, piece(G.torus(0.054, 0.01), sec, [0, -0.115, 0], [Math.PI / 2, 0, 0]));
       add('el' + side, piece(G.cap(0.041, 0.18), sleeve ? shirt : skin, [0, -0.13, 0]));
       if (look.bands && !o.gloves && !o.keeper) add('el' + side, piece(G.cyl(0.047, 0.047, 0.045, 10), sec, [0, -0.23, 0]));
+      if (o.gloves && !o.keeper) {
+        // batting-glove gauntlet: on the end of the forearm (it follows the arm, not the bent wrist)
+        const accent = o.gloveColor || sec;
+        add('el' + side, piece(G.cyl(0.05, 0.046, 0.08, 14), '#f7f7f5', [0, -0.232, 0]));
+        add('el' + side, piece(G.cyl(0.052, 0.052, 0.024, 14), accent, [0, -0.222, 0]));
+      }
       const hand = 'hand' + side;
+      // Hand space: -y runs on from the forearm to the fingers, +z is the thumb side, the back of the
+      // hand faces outward (sx) and the palm in towards the body.
+      const sx = side === 'L' ? 1 : -1;
+      const gl = (geo, col, p, r, sc) => add(hand, piece(geo, col, p, r, sc));
       if (o.keeper) {
-        add(hand, piece(G.box(0.13, 0.15, 0.11), '#f4f4f4', [0, -0.01, 0.01]));
-        add(hand, piece(G.box(0.132, 0.04, 0.112), gear, [0, 0.055, 0.01]));
-      } else if (o.gloves) {
-        add(hand, piece(G.box(0.1, 0.12, 0.09), '#f7f7f7'));
-        add(hand, piece(G.box(0.102, 0.03, 0.092), o.gripColor || sec, [0, 0.03, 0]));
-        add(hand, piece(G.box(0.03, 0.08, 0.095), '#e2e2e2', [side === 'L' ? 0.035 : -0.035, -0.02, 0]));
+        for (const g of keeperGlove(sx, gear)) add(hand, g);
+      } else if (o.bat) {
+        // batters: hands closed round the handle, in batting gloves or bare; the top hand also has a
+        // relaxed version for when it lets go of the bat (shown instead of an empty fist)
+        const accent = o.gloveColor || sec;
+        for (const g of gripHand(sx, { glove: !!o.gloves, skin, accent })) add(hand, g);
+        if (side === 'L') for (const g of bareHand(sx, skin, { glove: !!o.gloves, accent, curl: 0.9 })) add('handLfree', g);
       } else {
-        add(hand, piece(G.ball(0.048, 10, 8), skin, [0, -0.005, 0], [0, 0, 0], [0.9, 1.15, 0.8]));
+        for (const g of bareHand(sx, skin, { glove: !!o.gloves, accent: o.gloveColor || sec, curl: o.umpire ? 0.7 : 1 })) add(hand, g);
+        // the umpire's right hand also comes as a pointing finger, shown for the out signal
+        if (o.umpire && side === 'R') for (const g of bareHand(sx, skin, { point: true })) add('handRpoint', g);
       }
     }
 
@@ -753,39 +1390,36 @@ export class Humanoid {
         for (const x of [-0.045, 0, 0.045]) add(kn, piece(G.box(0.012, 0.4, 0.014), '#d9d9d6', [x, -0.21, 0.1]));
         add(kn, piece(G.box(0.17, 0.025, 0.09), gear, [0, -0.1, 0.06]));
       }
-      add(kn, piece(G.cap(0.05, 0.15, 8), '#f4f4f4', [0, -0.425, 0.045], [Math.PI / 2, 0, 0], [1, 1, 0.72]));
-      add(kn, piece(G.box(0.1, 0.022, 0.26), '#4a4a4a', [0, -0.462, 0.045]));
-      add(kn, piece(G.box(0.104, 0.02, 0.1), sec, [0, -0.425, 0.02]));
+      for (const g of o.umpire ? shoe('#1e1f22', '#3a3c42', '#151618', '#2a2b2e') : shoe('#f3f3f1', sec)) add(kn, g);
     }
 
     // ---- merge each joint's parts into one mesh (keeps draw calls low on phones)
     this.meshes = [];
     for (const [joint, list] of Object.entries(parts)) {
+      for (const p of list) if (p.attributes.uv) p.deleteAttribute('uv'); // vertex colours only
       const geo = mergeGeometries(list, false);
       for (const p of list) p.dispose();
       const m = new THREE.Mesh(geo, BODY_MAT);
       m.castShadow = true;
-      J[joint].add(m);
+      (joint === 'handLfree' ? J.handL : joint === 'handRpoint' ? J.handR : J[joint]).add(m);
       this.meshes.push(m);
+      if (joint === 'handL') this.handGripL = m;
+      if (joint === 'handLfree') this.handFreeL = m;
+      if (joint === 'handR') this.handOpenR = m;
+      if (joint === 'handRpoint') { this.handPointR = m; m.scale.setScalar(1e-4); }
     }
 
     // ---- bat
     if (o.bat) {
-      const willow = o.batColor || '#e8cf98';
-      const willowDark = '#' + new THREE.Color(willow).multiplyScalar(0.8).getHexString();
-      const grip = o.gripColor || '#202020';
-      const batParts = [
-        piece(G.cyl(0.018, 0.018, 0.3, 8), grip, [0, -0.08, 0]),
-        piece(G.box(0.108, 0.56, 0.042), willow, [0, -0.5, 0]),
-        piece(G.box(0.05, 0.46, 0.02), willowDark, [0, -0.52, -0.028]),
-        piece(G.box(0.11, 0.06, 0.045), grip, [0, -0.27, 0]),
-        piece(G.box(0.11, 0.05, 0.045), willowDark, [0, -0.765, 0]),
-      ];
-      const bat = new THREE.Mesh(mergeGeometries(batParts, false), BODY_MAT);
-      for (const p of batParts) p.dispose();
+      // the bat's own colours (willow, grip, stickers), never the team's: the gloves wear those
+      const bat = new THREE.Mesh(batGeometry({ willow: o.batColor || '#e9d3a2', grip: o.gripColor || '#232428',
+        sticker: o.stickerColor || '#151515', stickerHi: o.stickerHi || '#c9ccd2' }), BODY_MAT);
       bat.castShadow = true;
-      bat.rotation.x = 0.35;
-      bat.position.y = 0.1; // bottom hand lower on the handle, room for the top hand above it
+      // the handle runs through the bottom hand's fist: bat +y (towards the top of the handle) out of
+      // the little-finger side, the face looking the way the palm does; the grip sits 0.1 m below
+      // the top hand's (TOP_GRIP)
+      bat.quaternion.copy(BAT_IN_HAND);
+      bat.position.set(GRIP_C[0], GRIP_C[1], 0).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(BAT_IN_HAND), 0.1);
       J.handR.add(bat);
       this.bat = bat;
       this.meshes.push(bat);
@@ -860,7 +1494,7 @@ export class Humanoid {
         for (const j of ARM_JOINTS) { const r = this.j[j].rotation; pose[j] = [r.x, r.y, r.z]; }
         wrist = _Q2.copy(this.wristFrom).slerp(this.j.handR.quaternion, w).clone();
       } else if (!pose.bat && from.bat) {
-        wrist = _Q2.copy(this.wristFrom).slerp(_QI, w).clone();
+        wrist = _Q2.copy(this.wristFrom).slerp(this.bat ? WRIST_BY_CLIP[this.animName] || WRIST_CARRY : _QI, w).clone();
       }
       pose = lerpPose(from, pose, w);
     }
@@ -871,6 +1505,15 @@ export class Humanoid {
     }
     for (const j of ARM_JOINTS) { const r = this.j[j].rotation; this.cur[j] = [r.x, r.y, r.z]; }
     this.cur.bat = pose.bat || null;
+    if (this.o.keeper) {
+      // keepers present the palms of the gloves to the ball: in the crouch the wrists turn them
+      // forward with the fingers down; hands up for a catch, the other way round, fingers up
+      const want = this.animName === 'keep' ? 1.45 : -1.45;
+      this.kWrist = this.kWrist ?? want;
+      this.kWrist += (want - this.kWrist) * Math.min(1, dt * 12);
+      this.j.handL.rotation.y = this.kWrist;
+      this.j.handR.rotation.y = -this.kWrist;
+    }
     if (ended && a.onEnd) {
       const cb = a.onEnd;
       a.onEnd = null;
@@ -887,11 +1530,159 @@ export class Humanoid {
     }
     this.cur.hy = pose.hy || 0;
     this.j.hips.position.y = 0.95 + this.cur.hy;
-    this.groundFeet(this.cur.hy > 0.02);
+    this.groundFeet(this.cur.hy > 0.02, !!(this.anim && this.anim.groundBody));
+    if (this.handPointR) this.setPoint(this.animName === 'umpOut');
     if (!this.bat) return;
     if (pose.bat) this.applyBat(pose.bat);
-    else this.j.handR.quaternion.identity();
+    else this.j.handR.quaternion.copy(WRIST_BY_CLIP[this.animName] || WRIST_CARRY);
+    if (!TWO_HANDED.has(this.animName)) this.j.handL.quaternion.identity();
     if (TWO_HANDED.has(this.animName)) this.gripTopHand(pose.bat ? pose.bat.pl : null);
+    if (pose.bat && TWO_HANDED.has(this.animName)) this.keepBatClear(pose.bat);
+    this.setTopGrip(TWO_HANDED.has(this.animName));
+  }
+
+  /**
+   * The keyframes only place the bat; between them (and after the aiming tweaks) the blade, the fists
+   * or the forearms can cut through the batter's own body. Find the deepest such overlap (bat, fists
+   * and forearms against the torso, pelvis, head and legs) and slide the whole bat out of it, letting
+   * the arms follow; a few rounds settle any knock-on overlap.
+   */
+  keepBatClear(bat) {
+    const root = this.root;
+    let cur = null;
+    for (let it = 0; it < 8; it++) {
+      if (!this.bodyOverlap(_PUSH, _ROT)) break;
+      cur = cur || { ...bat, s: [...bat.s], d: [...bat.d], f: [...bat.f] };
+      root.getWorldQuaternion(_Q1).invert();
+      // turn the blade about the hands (wrists) to swing it clear...
+      if (_ROT.lengthSq() > 1e-8) {
+        const ang = Math.min(0.35, _ROT.length());
+        _ROT.applyQuaternion(_Q1).normalize();
+        _Q2.setFromAxisAngle(_ROT, ang);
+        _G.set(0, -0.05, 0); this.bat.localToWorld(_G); root.worldToLocal(_G);
+        _V.fromArray(cur.s).sub(_G).applyQuaternion(_Q2).add(_G).toArray(cur.s);
+        _V.fromArray(cur.d).applyQuaternion(_Q2).toArray(cur.d);
+        _V.fromArray(cur.f).applyQuaternion(_Q2).toArray(cur.f);
+      }
+      // ...and move the hands (and with them the bat) out of the body
+      _PUSH.applyQuaternion(_Q1).divideScalar(root.scale.x);
+      cur.s[0] += _PUSH.x; cur.s[1] += _PUSH.y; cur.s[2] += _PUSH.z;
+      this.applyBat(cur);
+      this.gripTopHand(bat.pl);
+    }
+    // a forearm still across the chest: swing that elbow out, away from the body
+    const b = cur || bat;
+    let pr = b.pr, pl = b.pl, redo = false;
+    for (const side of ['R', 'L']) {
+      const d = this.forearmInChest(side, _N);
+      if (d < 0.008) continue;
+      root.getWorldQuaternion(_Q1).invert();
+      _N.applyQuaternion(_Q1);
+      const p0 = (side === 'R' ? pr : pl) || BAT_DEF[side === 'R' ? 'pr' : 'pl'];
+      const np = [p0[0] + _N.x * 2.5, p0[1] + _N.y * 2.5, p0[2] + _N.z * 2.5];
+      if (side === 'R') pr = np; else pl = np;
+      redo = true;
+    }
+    if (redo) { this.applyBat({ ...b, pr }); this.gripTopHand(pl); }
+  }
+
+  /** how far a forearm is inside the torso, and (out) the way out of it, world */
+  forearmInChest(side, out) {
+    const J = this.j, k = this.root.scale.x, w = this.o.look && this.o.look.width || 1;
+    _MS.copy(J.spine.matrixWorld).invert();
+    J.spine.getWorldQuaternion(_QS);
+    J['el' + side].getWorldPosition(_E);
+    J['hand' + side].getWorldPosition(_F);
+    let best = 0;
+    for (const u of [0.35, 0.6, 0.85]) {
+      _T.copy(_E).lerp(_F, u).applyMatrix4(_MS);
+      const r = torsoR(_T.y);
+      if (!r) continue;
+      const rx = r * w * k + 0.04 * k, rz = r * 0.68 * k + 0.04 * k, e = Math.hypot(_T.x / rx, _T.z / rz);
+      if (e < 1 && (1 - e) * Math.min(rx, rz) > best) {
+        best = (1 - e) * Math.min(rx, rz);
+        out.set(_T.x / (rx * rx), 0, _T.z / (rz * rz));
+        if (out.lengthSq() < 1e-9) out.set(0, 0, 1);
+        out.normalize().applyQuaternion(_QS);
+      }
+    }
+    return best;
+  }
+
+  /**
+   * The push (world) that takes the bat, fists and forearms out of the body, or null: for each body
+   * part (torso, pelvis, head, each leg) the push out of its deepest overlap; their sum, so a bat
+   * caught between two parts settles instead of bouncing between them.
+   */
+  bodyOverlap(out, rot) {
+    const J = this.j, k = this.root.scale.x, w = this.o.look && this.o.look.width || 1;
+    this.root.updateMatrixWorld(true);
+    _MS.copy(J.spine.matrixWorld).invert();
+    _MH.copy(J.hips.matrixWorld).invert();
+    J.spine.getWorldQuaternion(_QS);
+    J.hips.getWorldQuaternion(_QP);
+    const head = J.neck.localToWorld(_HC.set(0, 0.14, 0));
+    for (const s of ['L', 'R']) {
+      J['hip' + s].getWorldPosition(LEG[s][0]);
+      J['kn' + s].getWorldPosition(LEG[s][1]);
+      J['kn' + s].localToWorld(LEG[s][2].set(0, -0.42, 0.04));
+    }
+    for (let i = 0; i < 10; i++) { PART_D[i] = 0; PART_V[i].set(0, 0, 0); }
+    // blade points (lever > 0) are turned out about the grip, the rest pushed out
+    this.bat.localToWorld(_G.set(0, -0.05, 0));
+    let lever = 0;
+    const hit = (i, d, dir) => {
+      const j = lever ? i + 5 : i;
+      if (d <= PART_D[j]) return;
+      PART_D[j] = d;
+      PART_V[j].copy(dir).normalize().multiplyScalar(d + 0.003);
+      if (lever) { _V.subVectors(_P, _G); PART_V[j].crossVectors(_V, PART_V[j]).divideScalar(_V.lengthSq()); }
+    };
+    const test = (p, m, legs, wgt = 1) => {
+      // torso: elliptical in the spine's frame (width x, depth z)
+      _T.copy(p).applyMatrix4(_MS);
+      const r = torsoR(_T.y);
+      if (r) {
+        const rx = r * w * k + m, rz = r * 0.68 * k + m, e = Math.hypot(_T.x / rx, _T.z / rz);
+        if (e < 1) {
+          _N.set(_T.x / (rx * rx), 0, _T.z / (rz * rz));
+          if (_N.lengthSq() < 1e-9) _N.set(0, 0, 1);
+          hit(0, (1 - e) * Math.min(rx, rz) * wgt, _N.applyQuaternion(_QS));
+        }
+      }
+      // pelvis
+      _T.copy(p).applyMatrix4(_MH); _T.y -= 0.01;
+      const ax = 0.168 * w * k + m, ay = 0.115 * k + m, az = 0.115 * k + m, e2 = Math.hypot(_T.x / ax, _T.y / ay, _T.z / az);
+      if (e2 < 1) hit(1, (1 - e2) * Math.min(ax, ay, az) * wgt, _N.set(_T.x / (ax * ax), _T.y / (ay * ay), _T.z / (az * az)).applyQuaternion(_QP));
+      // head (helmet)
+      const hr = 0.135 * k + m, dh = p.distanceTo(head);
+      if (dh < hr) hit(2, (hr - dh) * wgt, _N.copy(p).sub(head));
+      if (!legs) return;
+      ['L', 'R'].forEach((s, li) => {
+        const L = LEG[s];
+        for (const [a, b, r] of [[L[0], L[1], 0.08], [L[1], L[2], 0.09]]) {
+          _D.copy(b).sub(a);
+          const t = clamp(_N.copy(p).sub(a).dot(_D) / _D.lengthSq(), 0, 1);
+          _N.copy(a).addScaledVector(_D, t);
+          const rr = r * k + m, dd = p.distanceTo(_N);
+          if (dd < rr) hit(3 + li, (rr - dd) * wgt, _N.subVectors(p, _N));
+        }
+      });
+    };
+    for (const [x, y, z] of BAT_PTS) { lever = y < -0.3 ? 1 : 0; test(this.bat.localToWorld(_P.set(x, y, z)), 0.012 * k, y < -0.22); }
+    lever = 0;
+    for (const s of ['L', 'R']) {
+      const sx = s === 'L' ? 1 : -1;
+      test(J['hand' + s].localToWorld(_P.set(-sx * 0.016, -0.074, 0)), 0.04 * k, false); // the fist
+      test(J['hand' + s].getWorldPosition(_P), 0.038 * k, false); // the wrist
+      J['el' + s].getWorldPosition(_E);
+      J['hand' + s].getWorldPosition(_F);
+      test(_P.copy(_E).lerp(_F, 0.6), 0.035 * k, false, 0.6); // the forearm (only partly fixable by moving the bat)
+    }
+    out.set(0, 0, 0); rot.set(0, 0, 0);
+    let any = false;
+    for (let i = 0; i < 10; i++) if (PART_D[i] > 0.002) { (i < 5 ? out : rot).add(PART_V[i]); any = true; }
+    return any;
   }
 
   /**
@@ -899,7 +1690,7 @@ export class Humanoid {
    * ground. Poses only approximate the hip drop for bent knees, which otherwise sinks feet into the grass.
    * When airborne (jumps, the bowler's leap) feet are only lifted out of the ground, never pulled down.
    */
-  groundFeet(airborne) {
+  groundFeet(airborne, body = false) {
     this.root.updateMatrixWorld(true);
     let minY = Infinity;
     for (const k of [this.j.knL, this.j.knR]) {
@@ -909,8 +1700,42 @@ export class Humanoid {
         if (_foot.y < minY) minY = _foot.y;
       }
     }
+    // lying, kneeling or pushing up (a dive): whatever part of the body is lowest rests on the turf
+    if (body) {
+      const k = this.root.scale.y;
+      for (const [j, x, y, z, r] of BODY_PTS) {
+        _foot.set(x, y, z);
+        this.j[j].localToWorld(_foot);
+        if (_foot.y - r * k < minY) minY = _foot.y - r * k;
+      }
+    }
     const gap = minY - this.root.position.y; // root sits on the ground
     if (gap < 0 || !airborne) this.j.hips.position.y -= gap / this.root.scale.y;
+  }
+
+  /**
+   * The top (left) hand closed round the handle, or relaxed when it has let go of the bat. Switched by
+   * scale rather than visibility, so the replay recorders (which keep scale) carry it too.
+   */
+  setTopGrip(on) {
+    if (!this.handFreeL) return;
+    this.handGripL.scale.setScalar(on ? 1 : 1e-4);
+    this.handFreeL.scale.setScalar(on ? 1e-4 : 1);
+  }
+  get topGrip() { return !this.handFreeL || this.handGripL.scale.x > 0.5; }
+
+  /** umpire: the right hand as a raised index finger (out) or open; by scale, like setTopGrip */
+  setPoint(on) {
+    if (!this.handPointR) return;
+    this.handOpenR.scale.setScalar(on ? 1e-4 : 1);
+    this.handPointR.scale.setScalar(on ? 1 : 1e-4);
+  }
+  get pointing() { return !!this.handPointR && this.handPointR.scale.x > 0.5; }
+
+  /** where a ball held in the right hand sits: against the palm, at the roots of the fingers */
+  ballWorld(out = new THREE.Vector3()) {
+    this.root.updateMatrixWorld(true);
+    return this.j.handR.localToWorld(out.copy(BALL_IN_HAND));
   }
 
   handWorld(side = 'R', out = new THREE.Vector3()) {
@@ -924,10 +1749,18 @@ export class Humanoid {
    */
   gripTopHand(pole = null) {
     this.root.updateMatrixWorld(true);
+    const poleV = pole ? this.rootDirToSpine(pole, _PL) : POLE;
+    // the top hand closes round the handle just above the bottom one, lined up with the bat
+    this.bat.getWorldQuaternion(_QB);
+    _QH.copy(_QB).multiply(HAND_IN_BAT);
     _T.copy(TOP_GRIP);
     this.bat.localToWorld(_T);
+    _T.sub(_W.copy(GRIP_L).multiplyScalar(this.root.scale.x).applyQuaternion(_QH)); // where the wrist goes
     this.j.spine.worldToLocal(_T);
-    this.solveArm('L', _T, pole ? this.rootDirToSpine(pole, _PL) : POLE);
+    this.solveArm('L', _T, poleV);
+    this.j.elL.updateWorldMatrix(true, false);
+    this.j.elL.getWorldQuaternion(_Q2);
+    this.j.handL.quaternion.copy(_Q2.invert().multiply(_QH));
   }
 
   /** a direction given in the batter's root frame, expressed in the spine's local frame */

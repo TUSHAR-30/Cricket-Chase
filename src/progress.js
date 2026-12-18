@@ -60,11 +60,11 @@ export function starsFor(level, r) {
 }
 
 export const BATS = [
-  { id: 'classic', name: 'Classic Willow', color: '#e8cf98', grip: '#202020', power: 1.0, cost: 0 },
-  { id: 'panther', name: 'Panther Black', color: '#2b2b30', grip: '#d4a017', power: 1.03, cost: 300 },
-  { id: 'ember', name: 'Ember', color: '#e2552d', grip: '#1b1b1b', power: 1.05, cost: 700 },
-  { id: 'gold', name: 'Gold Rush', color: '#f3c74b', grip: '#6b3d00', power: 1.08, cost: 1500 },
-  { id: 'neon', name: 'Neon Strike', color: '#39ffb0', grip: '#ff2bd6', power: 1.11, cost: 3000 },
+  { id: 'classic', name: 'Classic Willow', color: '#e9d3a2', grip: '#232428', sticker: '#151515', stickerHi: '#c9ccd2', power: 1.0, cost: 0 },
+  { id: 'panther', name: 'Panther Black', color: '#2b2b30', grip: '#d4a017', sticker: '#d4a017', stickerHi: '#f1f1f1', power: 1.03, cost: 300 },
+  { id: 'ember', name: 'Ember', color: '#e2552d', grip: '#1b1b1b', sticker: '#1b1b1b', stickerHi: '#ffd8a8', power: 1.05, cost: 700 },
+  { id: 'gold', name: 'Gold Rush', color: '#f3c74b', grip: '#6b3d00', sticker: '#3a2200', stickerHi: '#fff3c4', power: 1.08, cost: 1500 },
+  { id: 'neon', name: 'Neon Strike', color: '#39ffb0', grip: '#ff2bd6', sticker: '#141414', stickerHi: '#ff2bd6', power: 1.11, cost: 3000 },
 ];
 
 export const KITS = [
@@ -79,7 +79,7 @@ export const KITS = [
 export const REVIVE_COST = 100;
 
 const DEFAULT = () => ({ v: 1, coins: 0, stars: {}, bat: 'classic', bats: ['classic'], kit: 'default', kits: ['default'], tut: {}, sound: true, team: 0, played: 0, settings: DEFAULT_SETTINGS() });
-export const DEFAULT_SETTINGS = () => ({ volume: 1, replays: 'key', quality: 'auto', time: 'day', scenes: true, pip: true });
+export const DEFAULT_SETTINGS = () => ({ volume: 1, replays: 'key', quality: 'auto', time: 'day', scenes: true, pip: true, batCam: 'behind' });
 
 export const Save = {
   data: DEFAULT(),

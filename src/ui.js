@@ -234,30 +234,49 @@ export class UI {
   // ------------------------------------------------ highlights
   /** hl: Highlights store; play(list, mode, title) starts the theatre */
   showHighlights(hl, play) {
-    const row = (c, i, all) => `<button class="hl-row" data-i="${i}"><span class="hl-kind k-${c.key || 'ball'}">${{ wicket: 'W', boundary: c.desc.includes('SIX') ? '6' : '4', milestone: '★', review: 'TV' }[c.key] || '▶'}</span><span>${c.desc}</span></button>`;
+    const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+    // older clips (no structured fields) fall back to their one-line description
+    const tagOf = (c) => c.tag || ({ wicket: 'WICKET', boundary: c.desc.includes('SIX') ? 'SIX' : 'FOUR', milestone: '50', review: 'REVIEW' }[c.key] || '•');
+    const cls = (t) => ({ WICKET: 'w', SIX: 's6', FOUR: 's4', 50: 'ms', 100: 'ms', REVIEW: 'rv' }[t] || 'n');
+    const row = (c, i) => {
+      const t = tagOf(c);
+      const title = c.what ? `${esc(c.batter)} · ${esc(c.what)}` : esc(c.desc);
+      const sub = c.over ? `Over ${esc(c.over)} · ${esc(c.bowler)} to ${esc(c.batter)}` : '';
+      return `<button class="hl-row" data-i="${i}"><span class="hl-tag t-${cls(t)}">${t}</span>`
+        + `<span class="hl-txt"><b>${title}</b>${sub ? `<small>${sub}</small>` : ''}</span><span class="hl-play">▶</span></button>`;
+    };
     const tabs = [
-      { label: `Match highlights (${hl.keys.length})`, key: 'keys' },
-      { label: `Recent balls (${hl.recent.length})`, key: 'recent' },
+      { label: 'Key moments', n: hl.keys.length, key: 'keys' },
+      { label: 'Last balls', n: hl.recent.length, key: 'recent' },
       { label: 'By player', key: 'players' },
     ];
     const body = $('hl-body'), bar = $('hl-tabs');
+    const empty = (icon, text) => `<div class="hl-empty"><div>${icon}</div><p>${text}</p></div>`;
     const draw = (sel) => {
-      bar.innerHTML = tabs.map((t, i) => `<button class="tab${i === sel ? ' sel' : ''}" data-t="${i}">${t.label}</button>`).join('');
-      bar.querySelectorAll('.tab').forEach((b) => { b.onclick = () => draw(+b.dataset.t); });
+      bar.innerHTML = tabs.map((t, i) => `<button class="${i === sel ? 'sel' : ''}" data-t="${i}">${t.label}${t.n != null ? ` <small>${t.n}</small>` : ''}</button>`).join('');
+      bar.querySelectorAll('button').forEach((b) => { b.onclick = () => draw(+b.dataset.t); });
       const k = tabs[sel].key;
       if (k === 'players') {
         const ps = hl.players();
-        body.innerHTML = ps.length ? `<div class="hl-players">${ps.map((p) => `<button class="hl-player" data-p="${p.name}"><b>${p.name}</b><small>${p.n} moment${p.n > 1 ? 's' : ''}</small></button>`).join('')}</div>`
-          : '<p class="muted">No highlights yet: hit some boundaries!</p>';
+        body.innerHTML = ps.length
+          ? `<div class="hl-players">${ps.map((p) => {
+            const mine = hl.keys.filter((c) => c.batter === p.name);
+            const count = (t) => mine.filter((c) => tagOf(c) === t).length;
+            const bits = [['SIX', 's6'], ['FOUR', 's4'], ['WICKET', 'w']].filter(([t]) => count(t)).map(([t, c]) => `<span class="hl-tag t-${c}">${count(t)} × ${t}</span>`).join('');
+            return `<button class="hl-player" data-p="${esc(p.name)}"><span class="hl-pname">${esc(p.name)}</span><span class="hl-pbits">${bits}</span><span class="hl-pplay">▶ Watch ${p.n} moment${p.n > 1 ? 's' : ''}</span></button>`;
+          }).join('')}</div>`
+          : empty('🏏', 'No highlights yet. Boundaries and wickets will show up here.');
         body.querySelectorAll('.hl-player').forEach((b) => {
           b.onclick = () => play(hl.keys.filter((c) => c.batter === b.dataset.p), 'player', `${b.dataset.p}: innings highlights`);
         });
         return;
       }
       const list = k === 'keys' ? hl.keys : [...hl.recent].reverse();
+      const secs = Math.round(list.reduce((t, c) => t + (c.dur || 4) + 1.5, 0));
       body.innerHTML = list.length
-        ? (k === 'keys' ? `<button class="big hl-all">▶ PLAY ALL (${list.length})</button>` : '') + list.map(row).join('')
-        : `<p class="muted">${k === 'keys' ? 'Boundaries, wickets and big moments will appear here.' : 'Bowl a few balls first.'}</p>`;
+        ? (k === 'keys' ? `<button class="hl-all"><span class="hl-all-icon">▶</span><span><b>Play all highlights</b><small>${list.length} moment${list.length > 1 ? 's' : ''} · about ${secs}s</small></span></button>` : '')
+          + `<div class="hl-list">${list.map(row).join('')}</div>`
+        : empty(k === 'keys' ? '🏏' : '⏱', k === 'keys' ? 'Boundaries, wickets and milestones will show up here.' : 'Bowl a few balls first.');
       const all = body.querySelector('.hl-all');
       if (all) all.onclick = () => play(list, 'broadcast', 'Match highlights');
       body.querySelectorAll('.hl-row').forEach((b) => { b.onclick = () => play([list[+b.dataset.i]], 'broadcast', 'Replay'); });
@@ -267,12 +286,36 @@ export class UI {
   }
 
   // ------------------------------------------------ settings
+  /** joystick direction labels follow the camera: the off side is on the left from the bowler's end */
+  setAimLabels(behind) {
+    const l = document.querySelector('.jl-left'), r = document.querySelector('.jl-right');
+    if (l) l.textContent = behind ? 'LEG' : 'OFF';
+    if (r) r.textContent = behind ? 'OFF' : 'LEG';
+    // the behind-the-batter view needs the middle of the screen clear for the ball's flight
+    document.body.classList.toggle('batcam', !!behind);
+  }
+
+  showCamBtn(on) {
+    $('cam-btn').classList.toggle('hidden', !on);
+    document.body.classList.toggle('camui', !!on); // makes room for it in the top-right corner
+  }
+
+  /** brief label under the camera button after a switch */
+  camTag(text) {
+    const el = $('cam-tag');
+    el.textContent = text;
+    el.classList.add('show');
+    clearTimeout(this.camTagTimer);
+    this.camTagTimer = setTimeout(() => el.classList.remove('show'), 1400);
+  }
+
   showSettings(onChange) {
     const st = Save.data.settings;
     const defs = [
       { key: 'sound', label: 'Sound', get: () => Save.data.sound !== false, opts: [[true, 'On'], [false, 'Off']] },
       { key: 'volume', label: 'Volume', opts: [[0.4, 'Low'], [0.7, 'Medium'], [1, 'High']] },
       { key: 'replays', label: 'Replays', hint: 'Sixes, wickets and close calls', opts: [['key', 'Key moments'], ['off', 'Off']] },
+      { key: 'batCam', label: 'Batting camera', hint: 'You can also press C or tap the camera button', opts: [['behind', 'Behind batter'], ['broadcast', 'Broadcast']] },
       { key: 'pip', label: 'Batters window', hint: 'Side view of the runners', opts: [[true, 'On'], [false, 'Off']] },
       { key: 'scenes', label: 'Cut-scenes', hint: 'Walk-offs, physio, celebrations', opts: [[true, 'On'], [false, 'Off']] },
       { key: 'time', label: 'Match time', opts: [['day', 'Day'], ['night', 'Night'], ['random', 'Random']] },
@@ -544,6 +587,7 @@ export class UI {
       : '';
     el.innerHTML = `${bar}<div class="tab-body">${tabs[sel].html}</div>`;
     el.querySelectorAll('.tab').forEach((b) => { b.onclick = () => this.renderTabs(el, tabs, +b.dataset.i); });
+    if (tabs[sel].init) tabs[sel].init(el.querySelector('.tab-body'));
   }
 
   /** one tab per innings played (latest first unless told otherwise), plus any extra tabs (e.g. analysis) */

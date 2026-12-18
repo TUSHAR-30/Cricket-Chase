@@ -53,7 +53,7 @@ function makePlayers(seed) {
       shades: q() < 0.25,
       bands: q() < 0.35,
       longSleeve: q() < 0.15,
-      head: p.keeper ? 'helmet' : pickQ(['cap', 'cap', 'cap', 'hat', 'none']),
+      head: p.keeper ? 'helmet' : pickQ(['cap', 'cap', 'hat', 'none', 'none']),
       stance: (q() * 3) | 0,
       arm: (q() - 0.5) * 0.4,
     };

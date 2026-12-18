@@ -4,9 +4,9 @@
 import * as THREE from 'three';
 import { Humanoid } from './humanoid.js';
 
-const JOINTS = ['hips', 'spine', 'neck', 'shL', 'elL', 'shR', 'elR', 'hipL', 'knL', 'hipR', 'knR', 'handR']; // handR: the batter's wrist (bat-led poses)
+const JOINTS = ['hips', 'spine', 'neck', 'shL', 'elL', 'shR', 'elR', 'hipL', 'knL', 'hipR', 'knR', 'handR', 'handL']; // wrists: the batter's bat-led poses, the keeper's gloves
 const HZ = 15, MAX_FRAMES = HZ * 9, RECENT = 8, MAX_KEYS = 20;
-const PER_ACTOR = 3 + 1 + JOINTS.length * 4 + 1; // root pos, yaw, joint quats, hip height
+const PER_ACTOR = 3 + 1 + JOINTS.length * 4 + 2; // root pos, yaw, joint quats, hip height, hand flags
 const QP = 100, QQ = 32767, QY = 5000, QH = 1000;
 
 export class Highlights {
@@ -57,6 +57,7 @@ export class Highlights {
         d[k++] = q.x * QQ; d[k++] = q.y * QQ; d[k++] = q.z * QQ; d[k++] = q.w * QQ;
       }
       d[k++] = a.h.j.hips.position.y * QH;
+      d[k++] = (a.h.topGrip ? 1 : 0) + (a.h.pointing ? 2 : 0); // hand flags: top hand on the bat, umpire pointing
     }
     const b = this.g.ballMesh;
     d[k++] = b.position.x * QP; d[k++] = b.position.y * QP; d[k++] = b.position.z * QP; d[k++] = b.visible ? 1 : 0;
@@ -112,7 +113,8 @@ export class Theatre {
       for (const x of [...st.stumps, ...st.bails]) this.stumpSnap.push([x.mesh, x.mesh.position.clone(), x.mesh.quaternion.clone()]);
     }
     g.stadium.freezeStumps = true;
-    this.rigSnap = { mode: this.rig.mode, follow: this.rig.followTarget, pos: this.rig.targetPos.clone(), look: this.rig.targetLook.clone(), fov: this.rig.targetFov, replay: this.rig.replay };
+    this.rigSnap = { mode: this.rig.mode, follow: this.rig.followTarget, pos: this.rig.targetPos.clone(), look: this.rig.targetLook.clone(), fov: this.rig.targetFov, replay: this.rig.replay, batCam: this.rig.batCam, followEnd: this.rig.followEnd };
+    this.rig.batCam = false; // highlights are shown broadcast-style
     this.ball = g.ballMesh;
     document.getElementById('theatre-ui').classList.remove('hidden');
     this.next();
@@ -127,9 +129,19 @@ export class Theatre {
     this.t = 0;
     this.cast = c.cast.map((cd) => { const h = new Humanoid(cd.o); this.g.scene.add(h.root); return { h, striker: cd.striker }; });
     this.stumps = this.stumpSnap.map((s) => s[0]);
-    document.getElementById('th-caption').textContent = c.desc;
-    document.getElementById('th-title').textContent = this.title + (this.list.length > 1 ? `  ${this.i + 1}/${this.list.length}` : '');
+    // caption: what happened (tag + headline), and the over and bowler underneath
+    const tag = c.tag || ({ wicket: 'WICKET', boundary: c.desc.includes('SIX') ? 'SIX' : 'FOUR', milestone: '50', review: 'REVIEW' }[c.key] || '');
+    const tg = document.getElementById('th-tag');
+    tg.textContent = tag;
+    tg.className = `hl-tag t-${{ WICKET: 'w', SIX: 's6', FOUR: 's4', 50: 'ms', 100: 'ms', REVIEW: 'rv' }[tag] || 'n'}`;
+    tg.style.display = tag ? '' : 'none';
+    document.getElementById('th-caption').textContent = c.what ? `${c.batter} · ${c.what}` : c.desc;
+    document.getElementById('th-sub').textContent = c.over ? `Over ${c.over} · ${c.bowler} to ${c.batter}` : '';
+    document.getElementById('th-title').textContent = this.title;
+    document.getElementById('th-count').textContent = this.list.length > 1 ? `${this.i + 1} / ${this.list.length}` : '';
+    document.getElementById('th-next').style.display = this.i < this.list.length - 1 ? '' : 'none';
     this.cutDone = false;
+    this.closeCut = false;
     this.rig.setBowlView(true);
   }
 
@@ -163,6 +175,7 @@ export class Theatre {
         k += 4;
       }
       a.h.j.hips.position.y = L(k, QH); k += 1;
+      a.h.setTopGrip((A[k] & 1) > 0); a.h.setPoint((A[k] & 2) > 0); k += 1;
     }
     this.ball.position.set(L(k, QP), L(k + 1, QP), L(k + 2, QP));
     this.ball.visible = A[k + 3] > 0;
@@ -180,12 +193,17 @@ export class Theatre {
   /** camera work: broadcast (behind the bowler, then follow the ball) or the batter's own angle */
   direct() {
     const c = this.clip, r = this.rig, b = this.ball.position;
-    const afterHit = c.contactT != null && this.t > c.contactT + (this.mode === 'player' ? 0.45 : 0.05);
+    const afterHit = c.contactT != null && this.t > c.contactT + 0.45;
     if (afterHit && !this.cutDone) { this.cutDone = true; r.setFollow(() => b); }
+    // the stroke close up: the batter's own angle throughout, or (broadcast) a cut from the bowler's
+    // end view to side-on as the ball arrives, until it has left the bat
+    const st = this.cast.find((a) => a.striker) || this.cast[0];
+    const p = st.h.root.position;
     if (!afterHit && this.mode === 'player') {
-      const st = this.cast.find((a) => a.striker) || this.cast[0];
-      const p = st.h.root.position;
-      r.setShot(new THREE.Vector3(p.x + 3.2, 1.35, p.z - 2.6), new THREE.Vector3(p.x, 1.0, p.z + 0.1), 30, this.t < 0.05);
+      r.setShot(new THREE.Vector3(p.x + 5.0, 1.6, p.z - 4.6), new THREE.Vector3(p.x, 1.0, p.z + 0.1), 30, this.t < 0.05);
+    } else if (!afterHit && c.contactT != null && this.t > c.contactT - 0.6) {
+      r.setShot(new THREE.Vector3(p.x + 7.6, 1.75, p.z - 2.0), new THREE.Vector3(p.x + 0.2, 1.0, p.z - 0.2), 30, !this.closeCut);
+      this.closeCut = true;
     }
   }
 
@@ -207,7 +225,7 @@ export class Theatre {
     for (const [m, p, q] of this.stumpSnap) { m.position.copy(p); m.quaternion.copy(q); }
     g.stadium.freezeStumps = false;
     const s = this.rigSnap;
-    this.rig.mode = s.mode; this.rig.followTarget = s.follow; this.rig.replay = s.replay;
+    this.rig.mode = s.mode; this.rig.followTarget = s.follow; this.rig.replay = s.replay; this.rig.batCam = s.batCam; this.rig.followEnd = s.followEnd;
     this.rig.targetPos.copy(s.pos); this.rig.targetLook.copy(s.look); this.rig.targetFov = s.fov;
     this.rig.snap();
     document.getElementById('theatre-ui').classList.add('hidden');

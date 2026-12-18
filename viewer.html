@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Willow Strike 3D · Character viewer (dev)</title>
+  <style>
+    body.nopanel #panel, body.nopanel #labels { display: none; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1424; color: #e8eefc;
+      font-family: "Segoe UI", "Helvetica Neue", Roboto, Arial, sans-serif; font-size: 13px; }
+    #c { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+    #panel { position: fixed; top: 10px; left: 10px; bottom: 10px; width: 290px; overflow-y: auto; padding: 12px 14px;
+      background: rgba(10, 18, 40, .84); border: 1px solid rgba(255,255,255,.1); border-radius: 12px; backdrop-filter: blur(6px); }
+    h1 { font-size: 15px; margin: 0 0 2px; } .sub { opacity: .6; font-size: 11px; margin-bottom: 10px; }
+    h2 { font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; opacity: .65; margin: 14px 0 6px; }
+    .tabs { display: flex; gap: 6px; }
+    .tabs button, .btn { flex: 1; padding: 7px 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,.14);
+      background: rgba(255,255,255,.06); color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+    .tabs button.on, .btn.on { background: #ffd23f; color: #1a1400; border-color: #ffd23f; }
+    .row { display: flex; gap: 6px; align-items: center; margin: 5px 0; }
+    .row label { width: 72px; opacity: .75; flex: none; }
+    select, input[type=text] { flex: 1; min-width: 0; padding: 6px; border-radius: 7px; border: 1px solid rgba(255,255,255,.16);
+      background: #121b30; color: inherit; font: inherit; }
+    input[type=range] { flex: 1; }
+    .val { width: 46px; text-align: right; font-variant-numeric: tabular-nums; opacity: .85; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .chk { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+    .note { font-size: 11px; opacity: .55; line-height: 1.4; margin-top: 6px; }
+    #labels { position: fixed; inset: 0; pointer-events: none; }
+    .lbl { position: absolute; transform: translate(-50%, 0); white-space: nowrap; font-size: 11px; font-weight: 700;
+      padding: 2px 7px; border-radius: 6px; background: rgba(10,18,40,.78); border: 1px solid rgba(255,255,255,.12); }
+    .lbl.cat { font-size: 12px; background: #ffd23f; color: #1a1400; border: 0; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="labels"></div>
+  <div id="panel">
+    <h1>Character viewer</h1>
+    <div class="sub">Dev only · drag to orbit, wheel to zoom, right-drag to pan</div>
+    <div class="tabs"><button id="tab-gallery" class="on">Gallery</button><button id="tab-player">Animation player</button></div>
+
+    <div id="gallery-ui">
+      <h2>Category</h2>
+      <div class="grid" id="cats"></div>
+      <h2>Options</h2>
+      <label class="chk"><input type="checkbox" id="g-animate" checked> Animate the poses</label>
+      <label class="chk"><input type="checkbox" id="g-labels" checked> Labels</label>
+      <div class="row"><label>Team</label><select id="g-team"></select></div>
+      <div class="note">Click a figure to open it in the animation player.</div>
+    </div>
+
+    <div id="player-ui" class="hidden">
+      <h2>Character</h2>
+      <div class="row"><label>Preset</label><select id="p-preset"></select></div>
+      <div class="row" id="row-team"><label>Team</label><select id="p-team"></select></div>
+      <div class="row" id="row-who"><label>Player</label><select id="p-who"></select></div>
+      <label class="chk" id="row-ball"><input type="checkbox" id="p-ball"> Ball in hand</label>
+
+      <h2>Animation</h2>
+      <div class="row"><label>Clip</label><select id="p-clip"></select></div>
+      <div class="row"><label>Params</label><input type="text" id="p-params" placeholder='e.g. {"a":-1.3}' /></div>
+      <div class="row" id="row-angle"><label>Shot angle</label><input type="range" id="p-angle" min="-3" max="3" step="0.05" value="0"><span class="val" id="p-angle-v">0</span></div>
+      <div class="row"><label>Speed</label><input type="range" id="p-speed" min="0.05" max="2" step="0.05" value="1"><span class="val" id="p-speed-v">1.00</span></div>
+      <div class="row"><label>Time</label><input type="range" id="p-time" min="0" max="1" step="0.001" value="0"><span class="val" id="p-time-v">0.00</span></div>
+      <div class="row"><button class="btn" id="p-play">Pause</button><button class="btn" id="p-restart">Restart</button><button class="btn on" id="p-loop">Loop</button></div>
+      <label class="chk" id="row-trail"><input type="checkbox" id="p-trail" checked> Bat path trail (sweet spot)</label>
+
+      <h2 id="seq-title">Sequences</h2>
+      <div class="grid" id="seq-grid">
+        <button class="btn" data-seq="pace">Pace run-up + ball</button>
+        <button class="btn" data-seq="spin0">Spin run-up 1</button>
+        <button class="btn" data-seq="spin1">Spin run-up 2 (wide)</button>
+        <button class="btn" data-seq="spin2">Spin run-up 3 (bound)</button>
+        <button class="btn" data-seq="spin3">Spin run-up 4 (pause)</button>
+        <button class="btn" data-seq="runbat">Batter running</button>
+        <button class="btn" data-seq="runfield">Sprint</button>
+        <button class="btn" data-seq="dive">Run + dive in</button>
+      </div>
+
+      <h2>Camera</h2>
+      <div class="grid">
+        <button class="btn" data-cam="front">Front</button><button class="btn" data-cam="side">Side</button>
+        <button class="btn" data-cam="back">Back</button><button class="btn" data-cam="top">Top</button>
+        <button class="btn" data-cam="bowler">Bowler's end</button><button class="btn" data-cam="hands">Hands close-up</button>
+        <button class="btn" data-cam="face">Face</button><button class="btn" data-cam="face34">Face ¾</button>
+      </div>
+      <label class="chk"><input type="checkbox" id="p-follow" checked> Camera follows the character</label>
+      <div class="note" id="shot-note">Shots: the angle is where the ball goes (0 straight, + off side, − leg side). Batting clips run the full shot: backlift, contact at 0.2 s, follow-through, then recovery.</div>
+    </div>
+  </div>
+  <script type="module" src="/src/viewer.js"></script>
+</body>
+</html>

@@ -67,13 +67,14 @@ async function boot() {
     if (key === 'pip') game.pipEnabled = v;
     if (key === 'scenes') game.cutScenes = v;
     if (key === 'time') game.matchTime = v;
+    if (key === 'batCam') game.setBatCam(v);
     if (key === 'quality') {
       const low = v === 'auto' ? autoLow : v === 'low';
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, low ? (v === 'low' ? 1 : 1.5) : 2));
       renderer.setSize(window.innerWidth, window.innerHeight, false);
     }
   }
-  for (const k of ['volume', 'replays', 'pip', 'scenes', 'quality', 'time']) applySetting(k, Save.data.settings[k]);
+  for (const k of ['volume', 'replays', 'pip', 'scenes', 'quality', 'time', 'batCam']) applySetting(k, Save.data.settings[k]);
   const openSettings = () => ui.showSettings(applySetting);
 
   // ------------------------------------------------------------------ highlights / rewatch
@@ -137,7 +138,7 @@ async function boot() {
   };
   const applyBat = () => {
     const b = Save.bat();
-    game.userBat = { power: b.power, color: b.color, grip: b.grip };
+    game.userBat = { power: b.power, color: b.color, grip: b.grip, sticker: b.sticker, stickerHi: b.stickerHi };
   };
 
   async function withMidgame(fn) {
@@ -370,6 +371,17 @@ async function boot() {
     });
   }
   document.getElementById('pause-btn').addEventListener('click', () => pause());
+  // batting camera: behind the batter <-> broadcast (button or C)
+  const toggleCam = () => {
+    if (!match || game.paused || theatre.active) return;
+    const v = Save.data.settings.batCam === 'broadcast' ? 'behind' : 'broadcast';
+    Save.data.settings.batCam = v;
+    Save.write();
+    game.setBatCam(v);
+    ui.camTag(v === 'behind' ? 'BEHIND BATTER' : 'BROADCAST');
+  };
+  document.getElementById('cam-btn').addEventListener('click', (e) => { e.currentTarget.blur(); toggleCam(); });
+  input.on('camera', toggleCam);
   input.on('pause', () => {
     if (!document.getElementById('settings').classList.contains('hidden')) { ui.hide('settings'); return; }
     if (!document.getElementById('highlights').classList.contains('hidden')) { ui.hide('highlights'); return; }
@@ -408,6 +420,8 @@ async function boot() {
       rig.debug = { pos: new THREE.Vector3(v[0], v[1], v[2]), look: new THREE.Vector3(v[3], v[4], v[5]), fov: v[6] || 30 };
     }
     if (params.has('noreplay')) game.replaysOn = false;
+    if (params.has('batcam')) game.forceBatCam = true; // behind-the-batter camera even when the computer bats
+    if (params.has('aispin')) game.forceAISpin = true; // the computer bowls spin
     if (params.has('restab')) window.__resTab = +params.get('restab');
     if (params.has('time')) game.matchTime = params.get('time');
     if (params.has('force')) { game.forceShot = params.get('force'); game.forceAngle = +(params.get('angle') || 0); }
@@ -484,7 +498,7 @@ async function boot() {
           tapAt = 0.3 + Math.random() * 1.5;
         } else if (botbowl && game.state === 'runup' && game.timer > tapAt && game.meter && !game.meter.locked) game.onAction('bowl');
         game.update(1 / 60); stadium.update(1 / 60); rig.update(1 / 60); game.fireworks.update(1 / 60);
-        if (until && after < 0 && (until === 'whip' ? !!game.pendingRunout : until === 'wkt' ? !!(game.state === 'dead' && game.pendingOutcome && game.pendingOutcome.wicket) : game.state === until)) after = +(params.get('after') || 0) * 60;
+        if (until && after < 0 && (until === 'whip' ? !!game.pendingRunout : until === 'wkt' ? !!(game.state === 'dead' && game.pendingOutcome && game.pendingOutcome.wicket) : until === 'bdry' ? !!(game.state === 'dead' && game.pendingOutcome && game.pendingOutcome.boundary) : game.state === until)) after = +(params.get('after') || 0) * 60;
         if (after >= 0 && after-- === 0) break;
       }
       // &runup=T[&var=i&lock=T2]: start a user run-up and stop T seconds in (optionally locking pace at T2)
@@ -540,8 +554,11 @@ async function boot() {
         for (let i = 0; i < 5; i++) { game.striker.h.update(1 / 60); }
       }
       // &sheet=clip@t@{params}|clip@t|... : contact sheet of striker poses (rows) from three views (columns)
+      // &sheetwho=keeper poses the keeper instead; &sheetfocus=hands frames close-ups of the hands
       if (params.has('sheet') && game.striker) {
-        const h = game.striker.h, root = h.root;
+        const sw = params.get('sheetwho');
+        const who = sw === 'keeper' ? game.keeper : sw === 'bowler' ? game.bowler : sw === 'umpire' ? game.umpires[1] : game.striker;
+        const h = who.h, root = h.root, focus = params.get('sheetfocus'), handsCam = focus === 'hands' || focus === 'feet';
         const H = canvas.height, pr = renderer.getPixelRatio(), cw = 400, ch = 300;
         renderer.setViewport(0, 0, cw, ch); renderer.setScissor(0, 0, cw, ch); renderer.setScissorTest(true);
         const rows = params.get('sheet').split('|').map((s) => s.split('@'));
@@ -549,7 +566,7 @@ async function boot() {
         out.width = cw * 3; out.height = ch * rows.length;
         out.style.cssText = 'position:fixed;left:0;top:0;z-index:99999;background:#000';
         const g = out.getContext('2d');
-        game.striker.busy = 99;
+        who.busy = 99; who.target = null;
         const views = (p) => [
           [p.x + 3.4, 1.15, p.z - 0.1, 36], // square on the off side (coaching view)
           [p.x + 0.35, 1.35, p.z - 5.2, 30], // from the bowler's end
@@ -557,11 +574,13 @@ async function boot() {
         ];
         rows.forEach(([clip, t, pj], r) => {
           h.play(clip, JSON.parse(pj || '{}'), { force: true, blend: 0, startAt: +t || 0, speed: 0 });
-          for (let i = 0; i < 3; i++) h.update(1 / 60);
+          for (let i = 0; i < 30; i++) h.update(1 / 60); // let eased details (keeper's wrists) settle
           const p = root.position;
-          views(p).forEach(([x, y, z, fov], c) => {
+          const hp = focus === 'feet' ? h.footWorld('L', true).add(h.footWorld('R', true)).multiplyScalar(0.5).setY(0.08) : handsCam ? h.handWorld('L').add(h.handWorld('R')).multiplyScalar(0.5) : null;
+          const vs = handsCam ? [[hp.x + 0.75, hp.y + 0.2, hp.z - 0.1, 30], [hp.x + 0.1, hp.y + 0.25, hp.z - 0.8, 30], [hp.x - 0.75, hp.y + 0.2, hp.z + 0.1, 30]] : views(p);
+          vs.forEach(([x, y, z, fov], c) => {
             camera.position.set(x, y, z); camera.fov = fov; camera.aspect = cw / ch; camera.updateProjectionMatrix();
-            camera.lookAt(p.x + 0.1, 0.85, p.z - 0.15);
+            if (hp) camera.lookAt(hp); else camera.lookAt(p.x + 0.1, 0.85, p.z - 0.15);
             renderer.render(scene, camera);
             g.drawImage(canvas, 0, H - ch * pr, cw * pr, ch * pr, c * cw, r * ch, cw, ch);
           });
@@ -585,6 +604,8 @@ async function boot() {
         for (let i = 0; i < +params.get('hlplay') * 60; i++) { theatre.update(1 / 60); rig.update(1 / 60); stadium.update(1 / 60); }
         if (params.has('hlscreen')) { theatre.close(); ui.showHighlights(hl, () => {}); }
       }
+      // &pausetab=N: open the pause menu on its Nth tab (dev check of the scorecard / analysis)
+      if (params.has('pausetab')) { pause(); const b = document.querySelectorAll('#pause-card .tab')[+params.get('pausetab')]; if (b) b.click(); const v = document.querySelector(`[data-view="${params.get('anview')}"]`); if (v) v.click(); }
       if (params.has('freeze')) game.paused = true;
       if (game.stats && match) {
         const pre = document.createElement('pre');

@@ -3,7 +3,7 @@ import {
   STUMPS_Z, STUMP_HW, STUMP_H, BOUNDARY_R, BALL_R, CONTACT_Z, PAD_Z, WIDE_OFF, WIDE_LEG, CREASE_Z,
   PLUS_SPOT, MINUS_SPOT, RUN_LEN, RUN_SPEED, THROW_SPEED, SWING_DELAY, DIFFICULTY,
 } from './constants.js';
-import { makeBall, stepBall, cloneBall, aimDelivery } from './physics.js';
+import { makeBall, stepBall, cloneBall, aimDelivery, standCollide, standFloor } from './physics.js';
 import { Humanoid } from './humanoid.js';
 import { makeBallTexture } from './textures.js';
 import { Recorder } from './replay.js';
@@ -19,9 +19,15 @@ const STEP = 1 / 240;
 const BREAK_LAG = 0.035;
 const STRIKER_POS = { x: -0.32, z: 9.3 };
 const surname = (n) => (n || '').split('. ').pop();
-const JOINT_NAMES = ['hips', 'spine', 'neck', 'shL', 'elL', 'shR', 'elR', 'hipL', 'knL', 'hipR', 'knR', 'handR'];
+// a pace bowler's bound and gather start this long before the end of the run-up
+const PACE_LEAD = 0.25;
+const JOINT_NAMES = ['hips', 'spine', 'neck', 'shL', 'elL', 'shR', 'elR', 'hipL', 'knL', 'hipR', 'knR', 'handR', 'handL'];
 
 // ------------------------------------------------------------------ Actor
+// what runners steer round: everyone on the field, and both sets of stumps
+const AVOID = { actors: [], stumps: [STUMPS_Z, -STUMPS_Z] };
+const _steer = new THREE.Vector3();
+
 class Actor {
   constructor(scene, opts, info = {}) {
     this.h = new Humanoid(opts);
@@ -59,18 +65,51 @@ class Actor {
 
   moveTo(x, z, speed = this.speed, idle) {
     this.target = { x, z };
+    this.thenTo = null;
     this.moveSpeed = speed;
     if (idle) this.idleAnim = idle;
   }
 
-  slideTo(x, z, dur) { this.slide = { x0: this.pos.x, z0: this.pos.z, x, z, t: 0, dur }; }
+  /**
+   * Steer round whatever is in the way (other players, umpires, the stumps) instead of running through
+   * it: each obstacle a little ahead and close to the line of running pushes the heading sideways,
+   * more the closer it is. Obstacles at the destination itself are ignored (reaching the stumps, the ball).
+   */
+  steer(ux, uz, dist) {
+    let sx = 0, sz = 0;
+    const tx = this.target.x, tz = this.target.z;
+    const consider = (ox, oz, R) => {
+      if (Math.hypot(tx - ox, tz - oz) < R + 0.35) return;
+      const rx = ox - this.pos.x, rz = oz - this.pos.z;
+      const along = rx * ux + rz * uz;
+      const rr = Math.hypot(rx, rz);
+      if (rr < R * 0.9) { sx -= (rx / (rr || 1)) * 1.2; sz -= (rz / (rr || 1)) * 1.2; return; } // already touching: step apart
+      if (along <= 0 || along > Math.min(3, dist + R)) return;
+      const px = rx - along * ux, pz = rz - along * uz, perp = Math.hypot(px, pz);
+      if (perp >= R) return;
+      const w = ((R - perp) / R) * (1 - along / 3.2);
+      // go round on the side we're already on (or the left, dead ahead)
+      const nx = perp > 1e-3 ? -px / perp : -uz, nz = perp > 1e-3 ? -pz / perp : ux;
+      sx += nx * w * 1.6; sz += nz * w * 1.6;
+    };
+    for (const a of AVOID.actors) {
+      if (a === this || !a.h.root.visible) continue;
+      consider(a.pos.x, a.pos.z, 0.6);
+    }
+    for (const z of AVOID.stumps) consider(0, z, 0.45);
+    const x = ux + sx, z = uz + sz, l = Math.hypot(x, z) || 1;
+    return _steer.set(x / l, 0, z / l);
+  }
+
+  slideTo(x, z, dur, easeOut = false) { this.slide = { x0: this.pos.x, z0: this.pos.z, x, z, t: 0, dur, easeOut }; }
 
   update(dt) {
     if (this.busy > 0) this.busy -= dt;
     if (this.slide) {
       const s = this.slide;
       s.t += dt;
-      const u = smooth(Math.min(1, s.t / s.dur));
+      const k = Math.min(1, s.t / s.dur);
+      const u = s.easeOut ? 1 - (1 - k) * (1 - k) : smooth(k); // easeOut: arrives moving, slows to a stop (a dive's slide)
       this.pos.x = lerp(s.x0, s.x, u); this.pos.z = lerp(s.z0, s.z, u);
       if (s.t >= s.dur) this.slide = null;
     } else if (this.target) {
@@ -78,9 +117,15 @@ class Actor {
       const d = Math.hypot(dx, dz);
       if (d > 0.06) {
         const step = Math.min(d, this.moveSpeed * dt);
-        this.pos.x += (dx / d) * step; this.pos.z += (dz / d) * step;
-        this.facing = Math.atan2(dx, dz);
+        const dir = this.steer(dx / d, dz / d, d);
+        this.pos.x += dir.x * step; this.pos.z += dir.z * step;
+        this.facing = Math.atan2(dir.x, dir.z);
         if (this.busy <= 0) { this.h.runSpeed = this.moveSpeed; this.h.play('run', { carry: this.carryBat, arms: this.runArms || null }); }
+      } else if (this.thenTo) {
+        // a second leg of the same move (no stop in between)
+        const n = this.thenTo;
+        this.thenTo = null;
+        this.moveTo(n.x, n.z, n.speed, n.idle);
       } else {
         this.target = null;
         if (this.busy <= 0) this.h.play(this.idleAnim);
@@ -128,6 +173,7 @@ export class Game {
     this.ballPos = new THREE.Vector3(0, 1, 0);
     this.prevBallPos = new THREE.Vector3();
     this.actors = [];
+    AVOID.actors = this.actors;
     this.fielders = [];
     this.state = 'idle';
     this.paused = false;
@@ -183,15 +229,27 @@ export class Game {
     this.trailPts = [];
     s.add(this.trail);
 
-    this.marker = new THREE.Mesh(
-      new THREE.RingGeometry(0.17, 0.27, 32),
-      new THREE.MeshBasicMaterial({ color: '#ffd23f', transparent: true, opacity: 0.95, depthWrite: false }),
-    );
+    // pitch marker: a bright electric-blue target with a dark outline, so it stands out on the
+    // light pitch in sun and shade alike (not tone-mapped, so it keeps its full colour)
+    const mk = (color, opacity) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, toneMapped: false });
+    const markBlue = mk('#12a8ff', 1), markDark = mk('#04121f', 0.55);
+    this.marker = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.25, 40), markBlue);
     this.marker.rotation.x = -Math.PI / 2;
     this.marker.visible = false;
     s.add(this.marker);
-    const dot = new THREE.Mesh(new THREE.CircleGeometry(0.06, 16), this.marker.material);
-    this.marker.add(dot);
+    const outline = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.29, 40), markDark);
+    const inline = new THREE.Mesh(new THREE.RingGeometry(0.13, 0.16, 40), markDark);
+    const dot = new THREE.Mesh(new THREE.CircleGeometry(0.055, 20), markBlue);
+    const dotRim = new THREE.Mesh(new THREE.RingGeometry(0.055, 0.075, 20), markDark);
+    for (const m of [outline, inline, dot, dotRim]) { m.renderOrder = 1; this.marker.add(m); }
+    // four crosshair ticks
+    for (let k = 0; k < 4; k++) {
+      const t = new THREE.Mesh(new THREE.PlaneGeometry(0.035, 0.09), markBlue);
+      const a = (k * Math.PI) / 2;
+      t.position.set(Math.cos(a) * 0.335, Math.sin(a) * 0.335, 0);
+      t.rotation.z = a + Math.PI / 2;
+      this.marker.add(t);
+    }
 
     this.spot = new THREE.Mesh(
       new THREE.RingGeometry(0.1, 0.17, 24),
@@ -206,6 +264,28 @@ export class Game {
 
   later(sec, fn) { this.timers.push({ t: sec, fn }); }
 
+  /** you're batting and chose the camera behind the batter (settings / C key / HUD button) */
+  get batCamOn() { return !!this.match && ((this.match.userBatting && !this.autoplay) || (this.forceBatCam && this.match.userBatting)) && this.batCamPref !== 'broadcast'; }
+
+  /** point the batting view and the aim controls at the chosen camera (each ball, or on a switch) */
+  updateBatCam() {
+    const on = this.batCamOn;
+    this.rig.batCam = on;
+    this.rig.keeperZ = this.keeperZ || 13.6;
+    this.ui.setAimLabels(on);
+    this.ui.showCamBtn(!!this.match && this.match.userBatting && !this.autoplay);
+  }
+
+  /** switch the batting camera now; between deliveries the view glides over, mid-play it waits */
+  setBatCam(pref) {
+    this.batCamPref = pref;
+    if (!this.match || this.theatreActive) return;
+    if (this.state === 'prep' || this.state === 'runup' || this.state === 'aim') {
+      this.updateBatCam();
+      this.rig.setBowlView();
+    } else if (this.state !== 'delivery') this.ui.setAimLabels(this.batCamOn);
+  }
+
   /** show the side-on mini view while the ball is in play after a hit */
   get pipVisible() {
     if (!this.match || this.theatreActive) return false;
@@ -217,6 +297,7 @@ export class Game {
     this.timers = [];
     for (const a of this.actors) a.dispose();
     this.actors = [];
+    AVOID.actors = this.actors;
     this.fielders = [];
     this.batters = [];
     this.batterActors = new Map();
@@ -304,7 +385,7 @@ export class Game {
     a = this.addActor(
       {
         shirt: team.primary, secondary: team.secondary, trousers: team.trousers, skin: p.skin, head: 'helmet', gearColor: team.trousers,
-        pads: true, gloves: true, bat: true, gripColor: myBat.grip || team.secondary, batColor: myBat.color,
+        pads: true, gloves: true, bat: true, gripColor: myBat.grip, batColor: myBat.color, stickerColor: myBat.sticker, stickerHi: myBat.stickerHi,
         name: surname(p.name), number: p.look.number, look: p.look,
       },
       { idx, name: p.name },
@@ -317,7 +398,7 @@ export class Game {
 
   refreshRecorderTargets() {
     const targets = [this.ballMesh, this.ballShadow];
-    for (const a of this.actors) { targets.push(a.h.root); for (const j of JOINT_NAMES) targets.push(a.h.j[j]); }
+    for (const a of this.actors) { targets.push(a.h.root, a.h.handGripL, a.h.handFreeL, a.h.handOpenR && a.h.handPointR ? a.h.handOpenR : null, a.h.handPointR); for (const j of JOINT_NAMES) targets.push(a.h.j[j]); }
     for (const st of [this.stadium.strikerStumps, this.stadium.bowlerStumps]) {
       for (const x of st.stumps) targets.push(x.mesh);
       for (const x of st.bails) targets.push(x.mesh);
@@ -340,7 +421,7 @@ export class Game {
     this.stadium.strikerStumps.reset();
     this.stadium.bowlerStumps.reset();
     Object.assign(this.ball, makeBall());
-    this.shot = null; this.aiShot = null; this.contactMade = false;
+    this.shot = null; this.aiShot = null; this.contactMade = false; this.contactRecT = null;
     this.flags = { contact: false, pad: false, stumps: false };
     this.plan = null; this.holder = null; this.holdTimer = null; this.thrown = null; this.pendingRunout = null; this.fielded = false;
     this.ballReturned = false; this.outcomeDecided = false; this.pendingOutcome = null; this.pendingAIRun = null; this.awaitingTV = false;
@@ -356,6 +437,10 @@ export class Game {
     this.releaseRecT = null;
 
     this.bowlerP = m.bowlerInfo;
+    if (this.forceAISpin && m.userBatting) { // dev: &aispin, the computer bowls spin
+      const sp = m.bowlingTeam.players.find((p) => p.bowl && p.bowl.type === 'spin');
+      if (sp) this.bowlerP = sp;
+    }
     this.bowlType = this.bowlerP.bowl.type;
     const spin = this.bowlType === 'spin';
 
@@ -410,17 +495,18 @@ export class Game {
     this.nonStriker = this.batterActor(inn.nonStriker);
     this.batters = [this.striker, this.nonStriker];
     if (this.recorderDirty) this.refreshRecorderTargets();
-    for (const b of this.batters) { b.target = null; b.onArrive = null; b.diving = false; b.busy = 0; b.runArms = null; }
+    for (const b of this.batters) { b.target = null; b.onArrive = null; b.diving = false; b.busy = 0; b.runArms = null; b.afterDive = null; }
+    this.diveDown = false;
     this.striker.place(STRIKER_POS.x, STRIKER_POS.z, Math.PI / 2);
     this.striker.idleAnim = 'stance';
-    // between balls the striker fiddles with his gloves; he settles into his stance as the bowler runs in
-    this.striker.h.play('gloves', {}, { force: true, blend: 0 });
+    // between balls the striker is already at the crease in his stance (tapping the bat), watching the bowler
+    this.striker.h.play('stance', {}, { force: true, blend: 0 });
     this.placeBowlingEnd();
     this.nonStriker.idleAnim = 'leanBat';
     this.nonStriker.h.play('leanBat', {}, { force: true, blend: 0 });
     for (const f of this.fielders) f.runArms = null;
-    // keeper claps encouragement before settling
-    this.keeper.h.play('clap', {}, { force: true, blend: 0 });
+    // keeper waits, hands on knees, and only crouches as the bowler runs in
+    this.keeper.h.play('keepWait', {}, { force: true, blend: 0 });
     // milestone: the batter raises the bat to the crowd
     this.prepTime = 1.3;
     if (this.milestoneIdx != null) {
@@ -435,6 +521,7 @@ export class Game {
     this.umpires[1].place(-24, 9.2, Math.PI / 2);
     this.umpires[1].h.play('idle', {}, { force: true });
 
+    this.updateBatCam();
     this.rig.setBowlView(this.firstBall);
     this.firstBall = false;
     this.ui.updateHud(m);
@@ -747,7 +834,8 @@ export class Game {
     if (this.state !== 'delivery' || this.shot) return;
     if (this.flags.contact) { this.ui.timing('LATE', 'late'); return; }
     const dir = this.input.getDir();
-    const angle = dir ? Math.atan2(-dir.x, dir.y) : this.chooseShotAngle(type);
+    // from behind the batter the off side is on the right of the screen; from the bowler's end, the left
+    const angle = dir ? Math.atan2((this.rig.batCam ? 1 : -1) * dir.x, dir.y) : this.chooseShotAngle(type);
     this.playShot({ type, angle, tPress: this.tBall, user: true });
   }
 
@@ -758,7 +846,7 @@ export class Game {
     this.timer = 0;
     this.runupDur = this.bowlType === 'spin' ? SPIN_STYLES[this.spinStyle].dur : 2.1;
     if (!this.striker.busy || this.striker.busy <= 0) this.striker.h.play('stance', {}, { force: true, blend: 0.35 });
-    this.keeper.h.play('keep', {}, { force: true, blend: 0.3 });
+    this.keeper.h.play('keep', {}, { force: true, blend: 0.6 });
     this.released = false;
     this.bowlAnimStarted = false;
     for (const f of this.fielders) {
@@ -798,7 +886,9 @@ export class Game {
         bw.pos.x = lerp(this.startX, this.endX, u);
         bw.facing = Math.atan2(this.endX - this.startX, this.runupLen);
         bw.h.runSpeed = this.runupLen / rd;
-        bw.h.play('run');
+        // the bound and gather start a quarter of a second before the delivery stride
+        if (this.timer >= rd - PACE_LEAD) this.startBowlAnim(null);
+        else bw.h.play('run');
       } else {
         const px = bw.pos.x, pz = bw.pos.z;
         const d = ss.prog(u);
@@ -818,14 +908,8 @@ export class Game {
       }
     } else {
       const t2 = this.timer - rd;
-      if (!this.bowlAnimStarted) {
-        this.bowlAnimStarted = true;
-        bw.facing = 0;
-        if (ss) bw.h.play('bowlSpin', { hop: ss.hop }, { blend: 0.1 });
-        else bw.h.play('bowl', {}, { blend: 0.08 });
-        if (!this.shot && this.striker.busy <= 0) this.striker.h.play('stanceLift', {}, { blend: 0.3 });
-        bw.busy = 1;
-      }
+      this.startBowlAnim(ss);
+      bw.facing = 0;
       bw.pos.z = lerp(zDel, -8.55 - sb, Math.min(1, t2 / 0.45));
       if (this.footLog) {
         const fl = bw.h.footWorld('L'), fr = bw.h.footWorld('R');
@@ -843,11 +927,56 @@ export class Game {
           this.marker.visible = false;
         }
         this.releaseBall(spec);
-        bw.moveTo(this.side * 1.7, -4.8, 3.5, 'ready');
+        if (ss) {
+          bw.moveTo(this.side * 1.7, -4.8, 3.5, 'ready');
+          bw.busy = 0.5;
+        } else {
+          // a fast bowler runs on through his follow-through, veering off the pitch, and slows down
+          bw.moveTo(this.side * 0.9, -6.6, 5.2);
+          bw.thenTo = { x: this.side * 1.7, z: -4.6, speed: 2.4, idle: 'ready' };
+          bw.busy = 0.5;
+        }
         bw.faceOnArrive = { x: 0, z: 8.6 };
-        bw.busy = 0.5;
       }
     }
+  }
+
+  /**
+   * TV cut to the umpire making his signal (four, six, out, wide): a shot from the batting end, a
+   * little to the side so the bowler's end stumps don't hide him. Held until the next camera change.
+   */
+  umpireCam(delay, fov) {
+    this.later(delay, () => {
+      if (this.state !== 'dead' || this.inCutscene || this.rig.mode === 'replay') return;
+      const u = this.umpires[0].pos;
+      // of a few angles in front of him, the one whose view of him nobody is standing in
+      let best = null, bestClear = -1;
+      for (const deg of [0, -30, 30, -55, 55]) {
+        const az = (deg * Math.PI) / 180;
+        const cx = u.x + Math.sin(az) * 5.2, cz = u.z + Math.cos(az) * 5.2;
+        let clear = 9;
+        for (const a of this.actors) {
+          if (a === this.umpires[0] || !a.h.root.visible) continue;
+          const vx = u.x - cx, vz = u.z - cz, L2 = vx * vx + vz * vz;
+          const t = clamp(((a.pos.x - cx) * vx + (a.pos.z - cz) * vz) / L2, 0, 1);
+          if (t > 0.97) continue; // behind him
+          clear = Math.min(clear, Math.hypot(a.pos.x - (cx + vx * t), a.pos.z - (cz + vz * t)), Math.hypot(a.pos.x - cx, a.pos.z - cz) - 1.2);
+        }
+        if (clear > bestClear + 0.3) { bestClear = clear; best = [cx, cz]; }
+      }
+      this.rig.setShot(new THREE.Vector3(best[0], 2.3, best[1]), new THREE.Vector3(u.x, 1.35, u.z), fov, true);
+    });
+  }
+
+  /** the bowler's delivery: the bound, gather and release (pace: started PACE_LEAD early) */
+  startBowlAnim(ss) {
+    if (this.bowlAnimStarted) return;
+    this.bowlAnimStarted = true;
+    const bw = this.bowler;
+    if (ss) bw.h.play('bowlSpin', { hop: ss.hop }, { blend: 0.1 });
+    else bw.h.play('bowl', {}, { blend: 0.08 });
+    if (!this.shot && this.striker.busy <= 0) this.striker.h.play('stanceLift', {}, { blend: 0.3 });
+    bw.busy = 1.4;
   }
 
   releaseBall(spec) {
@@ -1178,6 +1307,7 @@ export class Game {
     b.delivery = false; b.bouncedSinceHit = false; b.rolling = false; b.stopped = false; b.bounces = 0;
     if (b.y < 0.1) b.y = 0.1;
     this.contactMade = true;
+    this.contactRecT = this.recorder.time;
     this.hitQ = q;
     this.startPlay();
     this.onEvent('hit', { q, user: !!s.user });
@@ -1415,6 +1545,7 @@ export class Game {
     this.state = 'dead';
     if (wide) {
       this.umpires[0].h.play('umpWide', {}, { force: true });
+      this.umpireCam(0.25, 26);
       this.ui.toast('WIDE', 'info', 1200, '+1 extra');
       this.endBallIn(1.8, { runs: 0, wide: true });
     } else {
@@ -1791,6 +1922,7 @@ export class Game {
   // ================================================================ running
   callRun() {
     if (this.state !== 'play' || this.outcomeDecided || this.ballReturned) return;
+    if (this.diveDown) return; // a batter is still on the ground after a dive
     if (!this.run.active) this.startRun(0.1);
     else if (this.run.queued < 1) { this.run.queued = 1; this.ui.setRunState('go'); }
   }
@@ -1856,6 +1988,7 @@ export class Game {
       const diver = threat === 'plus' ? A : B;
       diver.diving = true;
       diver.h.play('batDive', {}, { force: true, blend: 0.08 });
+      this.diveDown = true;
     }
     for (const a of [A, B]) {
       if (a.diving) continue;
@@ -1864,22 +1997,39 @@ export class Game {
     }
     if (r.p >= 1) {
       r.active = false;
-      for (const a of [A, B]) a.diving = false;
+      // a batter who dived slides on over the crease, stays down a moment, then gets up: whatever
+      // comes next for him (walking back, the next run, looking dejected) waits until he's on his feet
+      const divers = new Set();
+      for (const [a, dir] of [[A, 1], [B, -1]]) {
+        if (!a.diving) continue;
+        a.diving = false;
+        const h = a.h, left = h.animName === 'batDive' && h.anim ? Math.max(0, h.anim.dur - h.anim.t) : 0;
+        if (left <= 0) continue;
+        divers.add(a);
+        a.slideTo(a.pos.x, a.pos.z + dir * 0.75, 0.5, true);
+        a.busy = left;
+        r.queued = 0; // no more runs after a dive
+        a.afterDive = [];
+        this.later(left, () => { if (this.match) { this.diveDown = false; const fs = a.afterDive || []; a.afterDive = null; for (const f of fs) f(); } });
+      }
+      // run fn for an actor now, or once he's up from his dive
+      const whenUp = (a, fn) => { if (divers.has(a) && a.afterDive) a.afterDive.push(fn); else fn(); };
+      // turn back down the pitch; a batter still down from a dive turns once he's up
+      const turnBack = () => { whenUp(A, () => { A.facing = Math.PI; }); whenUp(B, () => { B.facing = 0; }); };
       if (r.finishing) {
         // ball already dead (wicket / boundary): batters just complete the run, no run is added
         r.finishing = false;
         for (const a of [A, B]) {
           a.idleAnim = a === r.outActor ? 'dejected' : 'idle';
-          a.h.play(a.idleAnim, {}, { force: true, blend: 0.3 });
-          a.busy = 0;
+          whenUp(a, () => { a.h.play(a.idleAnim, {}, { force: true, blend: 0.3 }); a.busy = 0; });
         }
-        A.facing = Math.PI; B.facing = 0;
+        turnBack();
         return;
       }
       r.completed++;
       this.atPlus = A; this.atMinus = B;
-      for (const a of [A, B]) { a.h.play('idle'); a.idleAnim = 'idle'; }
-      A.facing = Math.PI; B.facing = 0;
+      for (const a of [A, B]) { a.idleAnim = 'idle'; if (!divers.has(a)) a.h.play('idle'); }
+      turnBack();
       this.ui.sub(`${r.completed} run${r.completed > 1 ? 's' : ''}`, 1000);
       this.ui.setRunState(null);
       if (this.ballReturned || this.outcomeDecided) r.queued = 0;
@@ -1889,11 +2039,11 @@ export class Game {
           a.moveTo(spot.x - 0.25, spot.z + dir * 1.6, 3.2, 'leanBat');
           a.onArrive = () => { a.moveTo(spot.x, spot.z - dir * 0.15, 1.3, 'leanBat'); a.faceOnArrive = { x: 0, z: 0 }; };
         };
-        settle(A, PLUS_SPOT, 1);
-        settle(B, MINUS_SPOT, -1);
+        whenUp(A, () => settle(A, PLUS_SPOT, 1));
+        whenUp(B, () => settle(B, MINUS_SPOT, -1));
       }
       else if (r.queued > 0) { r.queued--; this.startRun(0.2); }
-      else if (this.aiBats) this.aiRunDecision(0.1);
+      else if (this.aiBats && !divers.size) this.aiRunDecision(0.1);
     }
   }
 
@@ -1938,6 +2088,7 @@ export class Game {
     this.audio.cheer(big ? 1 : 0.8, 3.5);
     this.stadium.celebrate(big ? 1 : 0.7, 3.5);
     this.umpires[0].h.play(big ? 'umpSix' : 'umpFour', {}, { force: true });
+    this.umpireCam(big ? 1.8 : 0.9, big ? 26 : 22); // a six: first see it land in the stands
     this.screen.flash(big ? 'six' : 'four', big ? 'SIX!' : 'FOUR!', this.striker.info.name, 3.2);
     this.stadium.flashBoards(big ? 'six' : 'four', 3);
     if (!this.run.active) { this.striker.h.play(big ? 'fistPump' : 'leanBat', {}, { force: true }); this.striker.busy = 2; }
@@ -1970,7 +2121,7 @@ export class Game {
     };
     const b = inn.batters[outIdx];
     this.ui.toast(titles[kind], 'out', 2400, `${subs[kind]} · ${b.runs}${kind === 'runout' ? '+' : ''} (${b.balls + (kind === 'runout' && outIdx !== this.striker.info.idx ? 0 : 1)})`);
-    if (!this.reviewed) this.umpires[0].h.play('umpOut', {}, { force: true });
+    if (!this.reviewed) { this.umpires[0].h.play('umpOut', {}, { force: true }); if (kind !== 'runout') this.umpireCam(0.7, 24); }
     this.screen.flash('out', 'WICKET!', subs[kind], 3.5);
     this.stadium.flashBoards('out', 3);
     // bowler wheels away arms out, team-mates run in to join him
@@ -2050,7 +2201,7 @@ export class Game {
       const hit = [100, 50].find((n) => before < n && after >= n);
       if (hit && !m.inn.batters[i].out) {
         this.milestoneIdx = i;
-        milestone = true;
+        milestone = hit;
         this.ui.toast(hit === 100 ? 'HUNDRED!' : 'FIFTY!', 'six', 2200, `${m.inn.batters[i].name} · ${after} off ${m.inn.batters[i].balls}`);
         this.screen.flash('six', hit === 100 ? 'HUNDRED!' : 'FIFTY!', `${m.inn.batters[i].name} ${after}*`, 4);
         this.audio.cheer(0.9, 3);
@@ -2064,8 +2215,10 @@ export class Game {
       const what = o.wicket ? `OUT, ${{ bowled: 'bowled', caught: 'caught', lbw: 'lbw', runout: 'run out' }[o.wicket.kind] || o.wicket.kind}`
         : o.boundary === 6 ? `SIX (${dist}m)` : o.boundary === 4 ? 'FOUR' : o.wide ? 'wide' : o.runs ? `${o.runs} run${o.runs > 1 ? 's' : ''}` : 'no run';
       const key = o.wicket ? 'wicket' : o.boundary ? 'boundary' : milestone ? 'milestone' : this.reviewed ? 'review' : null;
+      const tag = o.wicket ? 'WICKET' : o.boundary === 6 ? 'SIX' : o.boundary === 4 ? 'FOUR' : milestone ? String(milestone) : this.reviewed ? 'REVIEW' : o.wide ? 'WD' : String(o.runs || 0);
       this.highlights.finish({
         key, desc: `${label} · ${this.bowlerP.name} to ${this.striker.info.name} · ${what}`,
+        tag, over: label, bowler: this.bowlerP.name, what,
         batter: this.striker.info.name, team: m.battingTeam.code, innings: m.inningsIdx,
       });
     }
@@ -2215,6 +2368,7 @@ export class Game {
     this.ui.setControls(null);
     const ballFn = () => this.ballMesh.position;
     this.rig.setReplay(info.kind, ballFn, info.z);
+    this.replayKind = info.kind;
     // sixes are sometimes shown from the spider-cam hanging over the ground
     if (info.kind === 'six' && this.stadium.spider && chance(0.5)) this.rig.useSpider(this.stadium.spider.pos);
   }
@@ -2222,6 +2376,10 @@ export class Game {
   updateReplay(dt) {
     this.replayT += dt * 0.42;
     this.recorder.apply(this.replayT);
+    // the shot itself is shown close up, side-on to the batter, until just after the ball leaves the
+    // bat; then the camera picks up the ball's flight
+    const close = (this.replayKind === 'six' || this.replayKind === 'caught') && this.contactRecT != null && this.replayT < this.contactRecT + 0.5;
+    this.rig.replayClose(close ? this.striker.h.root.position : null);
     // the recorded scale was chosen for the live broadcast camera; resize for the replay camera
     const camD = this.camera.position.distanceTo(this.ballMesh.position);
     this.ballMesh.scale.setScalar(clamp(camD * 0.022 * (this.camera.fov / 30), 1, 3.2));
@@ -2293,7 +2451,8 @@ export class Game {
         f._lp = { x: f.pos.x, z: f.pos.z };
         this.trace.push([+this.playT.toFixed(3), this.plan ? this.plan.kind : '-', f.h.animName, +sp.toFixed(2),
           +Math.hypot(this.ball.x - f.pos.x, this.ball.z - f.pos.z).toFixed(2), this.holder === f ? 'H' : '', this.holdTimer != null ? +this.holdTimer.toFixed(2) : '',
-          this.thrown ? +this.thrown.delay.toFixed(2) : '', f.target ? 'T' : '', f.busy > 0 ? +f.busy.toFixed(2) : '']);
+          this.thrown ? +this.thrown.delay.toFixed(2) : '', f.target ? 'T' : '', f.busy > 0 ? +f.busy.toFixed(2) : '',
+          'ball', +Math.hypot(this.ball.x, this.ball.z).toFixed(1), +this.ball.y.toFixed(2), this.ball.stopped ? 'S' : '']);
       }
     }
     if (this.state === 'delivery' || this.state === 'play' || this.state === 'dead' || (this.state === 'runup' && this.timer > this.runupDur - 0.8)) {
@@ -2309,9 +2468,11 @@ export class Game {
       const h = Math.min(STEP, acc);
       acc -= h;
       const pb = b.bounces;
-      const vy = b.vy;
+      const vy = b.vy, px = b.x, py = b.y, pz = b.z, sp = Math.hypot(b.vx, b.vy, b.vz);
       stepBall(b, h);
       if (b.bounces > pb && -vy > 3) this.audio.bounce(Math.min(3, -vy / 4));
+      // over the rope: the boards, the seats and the sight screens are solid
+      else if (standCollide(b, px, py, pz) && sp > 3) this.audio.bounce(Math.min(3, sp / 8));
     }
   }
 
@@ -2421,7 +2582,7 @@ export class Game {
 
     if (this.pendingAIRun && this.playT >= this.pendingAIRun) {
       this.pendingAIRun = null;
-      if (!this.run.active && !this.ballReturned && !this.outcomeDecided) this.startRun(0);
+      if (!this.diveDown && !this.run.active && !this.ballReturned && !this.outcomeDecided) this.startRun(0);
     }
     this.updateRunners(dt);
 
@@ -2481,10 +2642,10 @@ export class Game {
     const b = this.ball;
     const pre = this.state === 'prep' || this.state === 'aim' || this.state === 'runup';
     if (pre && this.bowler) {
-      const hp = this.bowler.h.handWorld('R');
+      const hp = this.bowler.h.ballWorld();
       b.x = hp.x; b.y = hp.y; b.z = hp.z;
     } else if (this.holder) {
-      const hp = this.holder.h.handWorld('R');
+      const hp = this.holder.h.ballWorld();
       b.x = hp.x; b.y = hp.y; b.z = hp.z;
     }
     this.prevBallPos.copy(this.ballPos);
@@ -2498,8 +2659,8 @@ export class Game {
     this.ballMesh.scale.setScalar(bs);
     this.trail.scale.setScalar(1);
     this.trailScale = bs;
-    this.ballShadow.position.set(b.x, 0.012, b.z);
-    const sc = clamp(1 - b.y / 12, 0.3, 1);
+    this.ballShadow.position.set(b.x, standFloor(Math.hypot(b.x, b.z)) + 0.012, b.z); // on the seats once it's in the stands
+    const sc = clamp(1 - (b.y - this.ballShadow.position.y) / 12, 0.3, 1);
     this.ballShadow.scale.setScalar(sc);
     this.ballShadow.material.opacity = 0.35 * sc;
 

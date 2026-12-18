@@ -17,6 +17,10 @@ export class CameraRig {
     this.t = 0;
     this.followTarget = null;
     this.shake = 0;
+    // batting camera behind the striker (set per ball by the game); keeperZ tells it how far back
+    // the keeper stands so the view clears him
+    this.batCam = false;
+    this.keeperZ = 13.6;
   }
 
   get aspect() { return this.camera.aspect; }
@@ -40,6 +44,7 @@ export class CameraRig {
    * as he reaches the crease.
    */
   frameRunup() {
+    if (this.batCam) { this.frameBehind(); return; }
     const BASE_FOV = 10.5, BASE_Y = 10.5, BASE_Z = -48, LOOK_Y = 0.5, LOOK_Z = 5.2;
     const bw = this.bowlerTrack ? this.bowlerTrack() : null;
     const elev = (y, z) => Math.atan2(y - BASE_Y, z - BASE_Z);
@@ -56,8 +61,34 @@ export class CameraRig {
     this.targetFov = this.fitFov(vfov, 8.5 * (vfov / BASE_FOV));
   }
 
+  /**
+   * Batting view from behind the striker: raised over the keeper and set a little to the off side
+   * so the line of the ball stays clear of the batter. While the bowler runs in the camera drifts
+   * down and in; it has settled before the release and holds dead still while the ball is bowled
+   * (any movement then would spoil the batter's judgement of length).
+   */
+  frameBehind() {
+    // Raised and well back with a longish lens, like the TV camera at the batting end: the keeper and
+    // slips sit low in the frame (below the point of contact), the pitch is compressed so length reads
+    // clearly, and the batter is framed with the whole of the bowler's approach above him.
+    // Keeper up to the stumps (spin): higher and wider of him, as he is right behind the line.
+    const up = this.keeperZ < 12;
+    const X = up ? 0.95 : 0.45, Y = up ? 5.6 : 5.0, Z = up ? 23 : 25;
+    const bw = this.bowlerTrack ? this.bowlerTrack() : null;
+    // 1 at the top of the run-up, 0 from about four strides out
+    const far = bw ? smooth(clamp((-bw.z - 15) / 14, 0, 1)) : 0;
+    this.targetPos.set(X + 0.3 * far, Y + 0.6 * far, Z + 2.8 * far);
+    this.targetLook.set(0.06, 0.85 + 0.3 * far, -3);
+    const vfov = 25 + 3 * far;
+    this.targetFov = this.fitFov(vfov, vfov * 1.4);
+  }
+
   setFollow(getTarget) {
     this.mode = 'follow';
+    // the follow camera works from the end the view was already at: behind the batter or the bowler
+    this.followEnd = this.batCam ? 1 : -1;
+    this.followFrom = null;
+    this.fwdMax = 0;
     this.backMax = 0;
     this.followTarget = getTarget;
   }
@@ -84,6 +115,19 @@ export class CameraRig {
       this.targetFov = 34;
     }
     this.snap();
+  }
+
+  /** replays: a close, side-on shot of the batter playing the stroke (p: his position), or null to follow the ball */
+  replayClose(p) {
+    const r = this.replay;
+    if (!r || r.fixed) return;
+    if (!p) { r.close = false; return; }
+    const first = r.close === undefined;
+    r.close = true;
+    this.targetPos.set(p.x + 7.6, 1.75, p.z - 2.0); // side-on, far enough back for the whole batter, bat and follow-through
+    this.targetLook.set(p.x + 0.2, 1.0, p.z - 0.2);
+    this.targetFov = this.fitFov(30, 38);
+    if (first) this.snap();
   }
 
   endReplay() { this.replay = null; this.spider = null; this.setBowlView(true); }
@@ -131,7 +175,7 @@ export class CameraRig {
       k = 2;
     } else if (this.mode === 'replay' && this.replay) {
       k = 6;
-      if (!this.replay.fixed) {
+      if (!this.replay.fixed && !this.replay.close) {
         const b = this.replay.getBall();
         this.targetLook.set(b.x, Math.max(0.3, b.y), b.z);
         const d = this.pos.distanceTo(this.targetLook);
@@ -142,22 +186,44 @@ export class CameraRig {
       }
     } else if (this.mode === 'follow' && this.followTarget) {
       const b = this.followTarget();
-      const d = Math.hypot(b.x, b.z - 5);
-      // broadcast-style: high camera behind bowler's end, panning & zooming
-      this.targetPos.set(b.x * 0.18, 16 + d * 0.2, -52 + Math.min(0, b.z) * 0.2);
-      this.targetLook.set(b.x * 0.85, Math.max(0, b.y * 0.5), b.z * 0.85 + 1.5);
-      // Straight hits fly back towards that camera, so the ball sinks to the bottom of the frame and
-      // finally passes overhead. Like a TV cut to the side, crane round to a side-on view of the
-      // ball's flight as it comes back past the bowler (blends in smoothly; straighter = more).
+      // e = -1: broadcast camera high behind the bowler's end; e = +1: behind the batter's end.
+      // Everything below is written for the bowler's end and mirrored along the pitch for the other.
+      const e = this.followEnd || -1, bz = -e * b.z; // bz: ball distance down the ground, away from the camera's end
+      const d = Math.hypot(b.x, b.z + 5 * e);
+      const near = e > 0 ? 18 : 16; // the batter's-end camera starts lower, rising out of the batting view
+      this.targetPos.set(b.x * 0.18, near + d * 0.2, e * (52 + Math.max(0, -bz) * 0.2));
+      this.targetLook.set(b.x * 0.85, Math.max(0, b.y * 0.5), (b.z * 0.85 - 1.5 * e));
+      // Hits back towards the camera's end sink to the bottom of the frame and finally pass overhead.
+      // Like a TV cut to the side, crane round to a side-on view of the ball's flight as it comes back
+      // past that end (blends in smoothly; straighter = more).
       const straight = clamp(1 - Math.abs(b.x) / (Math.abs(b.z) * 0.6 + 2), 0, 1);
-      const back = smooth(clamp((-b.z - 6) / 22, 0, 1)) * straight;
+      const back = smooth(clamp((-bz - 6) / 22, 0, 1)) * straight;
       this.backMax = Math.max(this.backMax || 0, back); // once committed, don't swing back mid-shot
       const w = this.backMax;
       if (w > 0) {
-        _side.set(36, 10 + Math.max(0, b.y) * 0.45, clamp(b.z * 0.75, -50, 0) - 4);
+        _side.set(36, 10 + Math.max(0, b.y) * 0.45, -e * (clamp(bz * 0.75, -50, 0) - 4));
         this.targetPos.lerp(_side, w);
         _sideLook.set(b.x, Math.max(0, b.y) * 0.85, b.z);
         this.targetLook.lerp(_sideLook, w);
+      }
+      // From behind the batter, shots in front of the wicket are chased: the camera moves forward
+      // after the ball (rising as it goes) rather than pulling back to the end first. Square and
+      // behind-the-wicket shots keep the crane up and back.
+      if (e > 0) {
+        if (!this.followFrom) this.followFrom = { x: b.x, z: b.z, cam: this.pos.clone() };
+        const o = this.followFrom, gone = o.z - b.z, run = Math.hypot(b.x - o.x, gone);
+        const ahead = run > 0.5 ? clamp((gone / run - 0.45) / 0.3, 0, 1) : 0; // in front of square
+        this.fwdMax = Math.max(this.fwdMax || 0, smooth(clamp((gone - 0.5) / 4, 0, 1)) * ahead);
+        const f = this.fwdMax;
+        if (f > 0) {
+          _side.set(o.x + (b.x - o.x) * 0.4, 7 + run * 0.14, o.z + 16 - gone * 0.6);
+          this.targetPos.lerp(_side, f);
+          _sideLook.set(b.x, Math.max(0, b.y) * 0.6, b.z);
+          this.targetLook.lerp(_sideLook, f);
+        }
+        // hold still for the first few metres, until it's clear where the ball is going
+        const hold = clamp(1 - run / 3, 0, 1);
+        if (hold > 0) this.targetPos.lerp(o.cam, hold);
       }
       const dist = this.targetPos.distanceTo(this.targetLook);
       // keep roughly 45m of field width in view around the ball

@@ -78,10 +78,22 @@ src/
 3. Preview video (15–20s, 1080p landscape and 2:3 portrait, no sound): record gameplay with OBS. Not included.
 4. Test on the CrazyGames Preview tool (ads, Data module) before submitting.
 
+## Character viewer (dev only)
+
+With the dev server running, open `/viewer.html` (for example `http://localhost:5173/viewer.html`). It isn't part of the production build.
+
+- The scene is laid out like the game: the pitch with both sets of stumps, and each character where it stands in a match (batter at the crease, keeper behind the stumps, umpire behind the bowler's stumps, bowler at the crease, fielder at cover point); the gallery stands on the outfield. The camera can't go below the ground.
+- **Gallery**: every character in its kit variants and poses, one category at a time: batters (with or without helmet, gloves, bat), batting shots, keeper, bowlers (with or without the ball), fielders, umpires. Untick "Animate the poses" to freeze each on its key frame; click a figure to open it in the player.
+- **Animation player**: any character and any clip, with play/pause, speed, a time scrubber, loop, the shot angle for batting clips, a bat-path trail, ball in hand, and camera presets (front, side, back, top, bowler's end, hands close-up, face, face ¾).
+- **Sequences**: pace run-up and delivery, the four spinners' run-ups, batter running, fielder sprinting, run and dive into the crease.
+- Deep links: `viewer.html?cat=shots`, `viewer.html?mode=player&preset=bowler&seq=pace&cam=side`, `...&preset=fielder&clip=catch&ball&cam=hands`.
+  Player deep links also take `team=N`, `who=N` (player), `params={"a":-1.4}`, `t=0.45` (freeze the clip at that time), `vcam=x,y,z,tx,ty,tz` (free camera relative to the feet), `fov=30` and `nopanel` (for screenshots).
+
 ## Debug URL parameters (dev server only, stripped from production)
 - `?level=N`: start a challenge level; `&auto=1` lets the AI play it
 - `?screen=levels|locker|revive|cresult|menu|settings|howto|toss|drs`, `&coins=N`, `&stars=N`: preview screens
 - `?nosdk`: skip the CrazyGames SDK (headless testing)
+- `&until=bdry&after=S`: with `&warp`, stop S seconds after the first boundary (`until=wkt` after a wicket, `until=replay` during a replay)
 - `?cover&freeze&force=loft&until=play&after=S&cam=x,y,z,lx,ly,lz,fov`: stage cover renders
 - `?bat=1` / `?bowl=1`: skip menus and start batting or bowling
 - `?auto=1`: AI vs AI demo match (`&overs=N`)
@@ -94,5 +106,6 @@ src/
 - `&tv=edge`: half the balls nicked to the keeper, half played and missed; 50/50 umpire call, then DRS with UltraEdge
 - `&forcereview`: the computer always reviews when it may; `&noreplay`: no automatic replays
 - `&sheet=drive@0.2@{"a":0.3}|pull@0.2|...`: pose contact sheet of the striker (each clip at time t with optional params), seen from the off side, the bowler's end and the leg side; with `&nosdk&auto=1&freeze`
+- `&batcam`: behind-the-batter camera even when the computer bats (with `&auto=1`); `&aispin`: the computer bowls spin (keeper up to the stumps)
 - `&force=loft|ground|defend|leave|none&angle=A`, `&deliv=x,z`: force the computer batter's shot / bowler's pitching spot
 - `&time=day|night`, `&diff=easy|medium|hard`

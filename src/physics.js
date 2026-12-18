@@ -1,5 +1,5 @@
 // Pure ball physics (no three.js) so it can be used for prediction and AI planning.
-import { G, BALL_R } from './constants.js';
+import { G, BALL_R, BOUNDARY_R } from './constants.js';
 
 const DRAG = 0.0062;
 
@@ -65,6 +65,65 @@ export function stepBall(b, dt, onBounce) {
     }
     b.x += b.vx * dt; b.z += b.vz * dt;
   }
+}
+
+// ---- beyond the rope: the advertising boards, the stands (a front wall then stepped tiers of seats,
+// shared with stadium.js, which builds them from these numbers), the back wall and the sight screens.
+export const STAND = { r0: 67, wall: 1.4, tread: 2.2, rise: 1.15, tiers: 14 };
+export const BOARD_R = BOUNDARY_R + 3.5, BOARD_H = 1.0;
+const STAND_END = STAND.r0 + STAND.tiers * STAND.tread;
+/** height of the stand's floor (the seats' tread) at distance r from the middle; 0 on the grass */
+export function standFloor(r) {
+  if (r < STAND.r0) return 0;
+  return STAND.wall + Math.min(STAND.tiers - 1, Math.floor((r - STAND.r0) / STAND.tread)) * STAND.rise;
+}
+/** bounce a radial-velocity component off a cylindrical face (n = outward normal), e restitution */
+function offRadial(b, nx, nz, e, keep = 0.7) {
+  const vr = b.vx * nx + b.vz * nz;
+  if (vr <= 0) return false;
+  const tx = b.vx - vr * nx, tz = b.vz - vr * nz;
+  b.vx = tx * keep - vr * e * nx; b.vz = tz * keep - vr * e * nz;
+  b.vy *= keep;
+  return true;
+}
+/**
+ * After a free step of the ball from (px, py, pz): keep it out of the boards, the stands and the sight
+ * screens, so a six is seen to land: clattering off the seats, bouncing up the tiers and coming to rest
+ * among them. Returns true when it hit something (for a sound).
+ */
+export function standCollide(b, px, py, pz) {
+  const r = Math.hypot(b.x, b.z);
+  if (r < BOARD_R - 0.5) return false;
+  const nx = b.x / r, nz = b.z / r, pr = Math.hypot(px, pz);
+  // sight screens (boxes behind each end, 18 m wide, 8 m high)
+  if (Math.abs(b.x) < 9 && b.y < 8 + BALL_R && Math.abs(b.z) > 68.2 - BALL_R && Math.abs(pz) <= 68.2 - BALL_R && b.vz * Math.sign(b.z) > 0) {
+    b.z = pz; b.vz = -b.vz * 0.3; b.vx *= 0.7; b.vy *= 0.7; b.rolling = false;
+    return true;
+  }
+  // advertising boards: a low wall at BOARD_R
+  if (pr < BOARD_R && r >= BOARD_R - BALL_R && b.y < BOARD_H + BALL_R) {
+    if (offRadial(b, nx, nz, 0.35)) { b.x = px; b.z = pz; return true; }
+  }
+  if (r < STAND.r0 - BALL_R) return false;
+  // the back wall
+  if (r > STAND_END - BALL_R) {
+    if (offRadial(b, nx, nz, 0.3)) { b.x = px; b.z = pz; b.rolling = false; return true; }
+    return false;
+  }
+  const fl = standFloor(r + BALL_R * 0.5);
+  if (b.y - BALL_R >= fl) return false;
+  if (py - BALL_R >= fl - 0.02) {
+    // came down onto a row of seats: bounce, losing a lot to the seats; settle once it's slow
+    b.y = fl + BALL_R;
+    if (-b.vy > 1.6) { b.vy = -b.vy * 0.38; b.vx *= 0.55; b.vz *= 0.55; b.bounces++; }
+    else { b.vy = 0; b.vx = 0; b.vz = 0; b.rolling = false; b.stopped = true; }
+    return true;
+  }
+  // ran into the front wall or the riser of the next tier
+  b.x = px; b.z = pz;
+  if (!offRadial(b, nx, nz, 0.3)) { b.vx *= 0.5; b.vz *= 0.5; }
+  if (b.rolling && b.y > BALL_R + 0.01) b.rolling = false;
+  return true;
 }
 
 /** Compute launch velocity so a delivery pitches at target (accounts for drag & swing iteratively). */

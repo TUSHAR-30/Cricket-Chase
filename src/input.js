@@ -22,6 +22,7 @@ export class Input {
       this.keys.add(k);
       if (k === 'escape' || k === 'p') { this.handlers.pause(); return; }
       if (k === 'v') this.handlers.review();
+      if (k === 'c' && this.handlers.camera) this.handlers.camera();
       this.handlers.anyKey(k);
       if (this.enabled.bat && map[k]) { e.preventDefault(); this.handlers.action(map[k]); this.flash(map[k]); }
       if (this.enabled.bowl) {

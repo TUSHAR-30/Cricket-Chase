@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Crowd } from './crowd.js';
 import { BOUNDARY_R, STUMPS_Z, STUMP_H } from './constants.js';
+import { STAND, BOARD_R, BOARD_H } from './physics.js';
 import { makeFieldTexture, makePitchTexture, makeAdTextures, makeGrassDetail } from './textures.js';
 
 
@@ -100,29 +101,71 @@ function seatTexture(pts) {
   return tex;
 }
 
-class Stumps {
+/**
+ * A modern international wicket: painted stumps (white with a dark panel and a thin bright pinstripe,
+ * a black LED cap on top) and proper bails: a thick barrel in the middle stepping down through a
+ * collar to a long and a short spigot at each end, resting in the grooves on top of the stumps. The
+ * bails and stump caps light up and flash red when the wicket is broken.
+ */
+function stumpGeometry() {
+  const white = new THREE.Color('#f4f1e8'), panel = new THREE.Color('#13254a'), pin = new THREE.Color('#12a8ff'), cap = new THREE.Color('#141518');
+  const r = 0.0185, H = STUMP_H;
+  const part = (y0, y1, col, r0 = r, r1 = r) => { const g = new THREE.CylinderGeometry(r1, r0, y1 - y0, 16, 1, true); g.translate(0, (y0 + y1) / 2, 0); return colored(g, col); };
+  const parts = [
+    part(0, 0.16, white),
+    part(0.16, 0.168, pin),
+    part(0.168, 0.5, panel),
+    part(0.5, 0.508, pin),
+    part(0.508, H - 0.045, white),
+    part(H - 0.045, H - 0.006, cap), // LED housing
+  ];
+  const top = new THREE.SphereGeometry(r, 16, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+  top.scale(1, 0.32, 1); top.translate(0, H - 0.006, 0);
+  parts.push(colored(top, cap));
+  return mergeGeometries(parts, false);
+}
+function bailGeometry() {
+  // along x, centred: barrel 0.054, collars, spigots out to 0.11 overall (the longer spigot at -x)
+  const g = [];
+  const seg = (x0, x1, r0, r1) => { const c = new THREE.CylinderGeometry(r1, r0, x1 - x0, 12); c.translate(0, (x0 + x1) / 2, 0); c.rotateZ(-Math.PI / 2); g.push(c); };
+  seg(-0.027, 0.027, 0.0068, 0.0068); // barrel
+  seg(0.027, 0.033, 0.0068, 0.0044); seg(-0.033, -0.027, 0.0044, 0.0068); // collars
+  seg(0.033, 0.051, 0.0044, 0.0042); seg(-0.055, -0.033, 0.0042, 0.0044); // spigots
+  for (const x of [0.051, -0.055]) { const e = new THREE.SphereGeometry(0.0042, 10, 6); e.translate(x, 0, 0); g.push(e); }
+  for (const p of g) { p.deleteAttribute('uv'); }
+  return mergeGeometries(g.map((p) => (p.index ? p.toNonIndexed() : p)), false);
+}
+
+export class Stumps {
   constructor(scene, z) {
     this.group = new THREE.Group();
     this.group.position.set(0, 0, z);
     this.dir = Math.sign(z); // direction the stumps fly
-    const wood = new THREE.MeshStandardMaterial({ color: '#efe6cf', roughness: 0.6 });
-    const sGeo = new THREE.CylinderGeometry(0.019, 0.019, STUMP_H, 10);
-    sGeo.translate(0, STUMP_H / 2, 0);
-    const bGeo = new THREE.CylinderGeometry(0.009, 0.009, 0.11, 6);
-    bGeo.rotateZ(Math.PI / 2);
+    const wood = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.05 });
+    // bails: dark composite that lights up red when the wicket is broken
+    this.glow = new THREE.MeshStandardMaterial({ color: '#202226', roughness: 0.35, metalness: 0.1, emissive: '#ff1a1a', emissiveIntensity: 0 });
+    const sGeo = stumpGeometry();
+    const bGeo = bailGeometry();
+    const ledGeo = new THREE.CylinderGeometry(0.0188, 0.0188, 0.012, 16, 1, true);
+    ledGeo.translate(0, STUMP_H - 0.026, 0);
     this.stumps = [-0.095, 0, 0.095].map((x) => {
       const m = new THREE.Mesh(sGeo, wood);
       m.position.set(x, 0, 0);
       m.castShadow = true;
+      const led = new THREE.Mesh(ledGeo, this.glow); // the light ring in the stump's cap
+      m.add(led);
       this.group.add(m);
       return { mesh: m, x, rv: 0, ry: 0, tilt: 0, twist: 0 };
     });
     this.bails = [-0.048, 0.048].map((x) => {
-      const m = new THREE.Mesh(bGeo, wood);
-      m.position.set(x, STUMP_H + 0.012, 0);
+      const m = new THREE.Mesh(bGeo, this.glow);
+      m.position.set(x, STUMP_H + 0.004, 0);
+      if (x > 0) m.rotation.y = Math.PI; // long spigots on the outer stumps
+      m.castShadow = true;
       this.group.add(m);
       return { mesh: m, x, v: new THREE.Vector3(), w: new THREE.Vector3(), active: false };
     });
+    this.flashT = 0;
     scene.add(this.group);
     this.broken = false;
   }
@@ -130,6 +173,7 @@ class Stumps {
   break(power = 1, lateral = 0) {
     if (this.broken) return;
     this.broken = true;
+    this.flashT = 0.001;
     for (const s of this.stumps) {
       s.rv = (1.5 + Math.random() * 3) * power;
       s.ry = (Math.random() - 0.5) * 3 + lateral;
@@ -149,13 +193,20 @@ class Stumps {
     }
     for (const b of this.bails) {
       b.active = false;
-      b.mesh.position.set(b.x, STUMP_H + 0.012, 0);
-      b.mesh.rotation.set(0, 0, 0);
+      b.mesh.position.set(b.x, STUMP_H + 0.004, 0);
+      b.mesh.rotation.set(0, b.x > 0 ? Math.PI : 0, 0);
     }
+    this.flashT = 0;
+    this.glow.emissiveIntensity = 0;
   }
 
   update(dt) {
     if (!this.broken) return;
+    if (this.flashT > 0) {
+      // flash for two seconds, then stay lit
+      this.flashT += dt;
+      this.glow.emissiveIntensity = this.flashT < 2 ? (Math.sin(this.flashT * 22) > 0 ? 2.2 : 0.15) : 1.4;
+    }
     for (const s of this.stumps) {
       if (s.tilt < 1.25) {
         s.tilt = Math.min(1.25, s.tilt + s.rv * dt);
@@ -258,17 +309,17 @@ export class Stadium {
 
     // advertising boards
     const ads = makeAdTextures();
-    const r = BOUNDARY_R + 3.5;
+    const r = BOARD_R; // the ball bounces off them (physics.js)
     const n = 48;
     const w = (2 * Math.PI * r) / n;
-    const geo = new THREE.PlaneGeometry(w * 0.995, 1.0);
+    const geo = new THREE.PlaneGeometry(w * 0.995, BOARD_H);
     const mats = ads.map((t) => new THREE.MeshStandardMaterial({ map: t, roughness: 0.6, emissive: '#ffffff', emissiveMap: t, emissiveIntensity: 0.25 }));
     this.adMats = mats;
     this.boards = [];
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2;
       const m = new THREE.Mesh(geo, mats[i % mats.length]);
-      m.position.set(Math.sin(a) * r, 0.5, Math.cos(a) * r);
+      m.position.set(Math.sin(a) * r, BOARD_H / 2, Math.cos(a) * r);
       m.rotation.y = a + Math.PI;
       this.scene.add(m);
       this.boards.push(m);
@@ -295,11 +346,12 @@ export class Stadium {
   }
 
   buildStands() {
-    const pts = [new THREE.Vector2(67, 0), new THREE.Vector2(67, 1.4)];
-    const tiers = 14, tread = 2.2, rise = 1.15;
+    // the same shape the ball collides with (STAND in physics.js)
+    const { r0, wall, tread, rise, tiers } = STAND;
+    const pts = [new THREE.Vector2(r0, 0), new THREE.Vector2(r0, wall)];
     this.tiers = [];
     for (let i = 0; i < tiers; i++) {
-      const r = 67 + i * tread, y = 1.4 + i * rise;
+      const r = r0 + i * tread, y = wall + i * rise;
       pts.push(new THREE.Vector2(r + tread, y));
       pts.push(new THREE.Vector2(r + tread, y + rise));
       this.tiers.push({ r: r + tread * 0.55, y: y + rise });

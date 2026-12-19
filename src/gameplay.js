@@ -434,6 +434,8 @@ export class Game {
   get tvRun() { return this.forceTV === 'runout' || this.forceTV === 'runnotout'; }
 
   get aiBats() { return !this.match.userBatting || this.autoplay; }
+  /** batting controls not taught yet (early challenge levels): hidden, and their keys do nothing */
+  setLocks(l = {}) { this.locks = l; this.ui.setBatLocks(l); }
   /** the striker's side: +1 right-handed, -1 left-handed (off side at +x / -x) */
   get hand() { return this.striker && this.striker.h.mirror ? -1 : 1; }
   /** where the ball reaches the batter, in his own frame (+x is always his off side) */
@@ -442,6 +444,7 @@ export class Game {
 
   newBall() {
     const m = this.match, inn = m.inn;
+    this.tipHold = false;
     const milestone = this.milestoneIdx;
     this.state = 'prep';
     this.timer = 0;
@@ -459,6 +462,7 @@ export class Game {
     this.trailPts.length = 0;
     this.runHintState = null;
     this.ui.setRunState(null);
+    this.ui.setBackState(false);
     this.recorder.clear();
     this.replayInfo = null;
     this.releaseRecT = null;
@@ -721,6 +725,7 @@ export class Game {
 
   onAimDelta(dx, dy) {
     if (this.state !== 'aim') return;
+    this.onEvent('aimed', {});
     this.aim.x -= dx * 0.008;
     this.aim.z -= dy * 0.04;
     this.clampAim();
@@ -729,6 +734,7 @@ export class Game {
   /** the line-and-length pad: u, v in 0..1 across / down it (see AIM_PAD) */
   onAimPad(u, v) {
     if (this.state !== 'aim') return;
+    this.onEvent('aimed', {});
     this.aim.x = AIM_PAD.xL + (AIM_PAD.xR - AIM_PAD.xL) * u;
     this.aim.z = AIM_PAD.zT + (AIM_PAD.zB - AIM_PAD.zT) * v;
     this.clampAim();
@@ -751,6 +757,7 @@ export class Game {
   /** mouse click (or drag with the button held): the marker goes there and stays put afterwards */
   onAimSet(cx, cy) {
     if (this.state !== 'aim') return;
+    this.onEvent('aimed', {});
     const p = this.aimPoint(cx, cy);
     if (!p) return;
     this.aim.x = p.x; this.aim.z = p.z;
@@ -865,13 +872,21 @@ export class Game {
   }
 
   // ================================================================ input
+  /** a tutorial tip asks the bowler to wait at his mark (see Tutorial.tip) */
+  holdForTip() { if (!this.noTipHold) this.tipHold = true; }
+  releaseTipHold() { if (!this.tipHold) return; this.tipHold = false; this.ui.coachReady(false); }
+
   onAction(a) {
     if (this.paused || !this.match) return;
+    if (this.tipHold && this.state === 'prep') { this.releaseTipHold(); return; } // "ready": the bowler sets off
     if (this.state === 'replay') { this.endReplay(); return; }
     this.audio.init();
     if (this.match.userBatting && !this.autoplay) {
+      const lk = this.locks || {};
+      if ((a === 'loft' && lk.loft) || (a === 'defend' && lk.block)) return;
       if (a === 'ground' || a === 'loft' || a === 'defend') this.userShot(a);
-      if (a === 'run') this.callRun();
+      if (a === 'run' && !(lk.loft && !this.runHintState && !this.run.active)) this.callRun(); // first level: only when a run is on (RUN glows)
+      if (a === 'back') this.sendBack();
     } else if (!this.match.userBatting && !this.autoplay && a === 'bowl') {
       if (this.state === 'pick') this.chooseBowler(this.match.inn.bowler);
       else if (this.state === 'aim') this.startRunup();
@@ -889,7 +904,7 @@ export class Game {
   userShot(type) {
     if (this.state !== 'delivery' || this.shot) return;
     if (this.flags.contact) { this.ui.timing('LATE', 'late'); return; }
-    const dir = this.input.getDir();
+    const dir = this.locks && this.locks.aim ? null : this.input.getDir(); // not taught aiming yet: the game picks the gap
     // from behind the batter the off side is on the right of the screen; from the bowler's end, the left
     // (a left-hander's off side is the other way round on screen)
     const angle = dir ? Math.atan2((this.rig.batCam ? 1 : -1) * this.hand * dir.x, dir.y) : this.chooseShotAngle(type);
@@ -907,7 +922,7 @@ export class Game {
     const st = this.striker;
     const live = this.match.userBatting && !this.autoplay && st && !this.shot && st.busy <= 0 && !st.slide && !st.target
       && (this.state === 'prep' || this.state === 'runup' || this.state === 'delivery');
-    const sh = live ? this.input.getShuffle() : 0;
+    const sh = live && !(this.locks && this.locks.move) ? this.input.getShuffle() : 0;
     if (!sh) {
       if (this.shuffling) {
         this.shuffling = false;
@@ -1571,14 +1586,43 @@ export class Game {
   runMargin(key) {
     const r = this.run;
     if (!r.active) return 9;
-    return (r.p - (r.dive === key ? 0.92 : 0.97)) * RUN_LEN;
+    return (this.runProg() - (r.dive === key ? 0.92 : 0.97)) * RUN_LEN;
+  }
+
+  /** how far the runners are towards the creases they're now making for (sent back: back to their own) */
+  runProg() { const r = this.run; return r.back ? 1 - r.p : r.p; }
+
+  /** the batter heading for end `key` ('plus' / 'minus') right now */
+  runnerTo(key) {
+    const r = this.run;
+    return (key === 'plus') !== !!r.back ? r.toPlus : r.toMinus;
+  }
+
+  /** can a called run still be called off? (until about halfway, and not once the ball's dead) */
+  get canSendBack() {
+    const r = this.run;
+    return r.active && !r.back && !r.finishing && !r.dive && (r.delay > 0 || r.p < 0.5);
+  }
+
+  /** "no! go back": both batters turn round and make their ground again; no run */
+  sendBack() {
+    if (!this.canSendBack) return;
+    const r = this.run;
+    r.queued = 0;
+    if (r.delay > 0 && r.p === 0) { // hadn't set off yet: just stay
+      r.active = false;
+      for (const a of [r.toPlus, r.toMinus]) a.h.play('idle');
+    } else r.back = true;
+    this.ui.setRunState(null);
+    this.ui.setBackState(false);
+    this.ui.sub('Back!', 900);
   }
 
   /** close run out: the third umpire decides with a side-on replay of the crease */
   thirdUmpireRunout(end, fielder, out) {
     // the fielders go up for it and the batters carry on; a moment later the umpire sends it upstairs
     const recT = this.recorder.time + BREAK_LAG; // first recorded frame with the bails off
-    const runner = end.key === 'plus' ? this.run.toPlus : this.run.toMinus;
+    const runner = this.runnerTo(end.key);
     this.ballReturned = true; // no more runs while this is decided
     this.awaitingTV = true;
     const ranAtBreak = this.run.completed; // a run finished after the stumps were broken doesn't count if out
@@ -1650,7 +1694,7 @@ export class Game {
       this.endBallIn(1.8, { runs: 0, wide: true });
     } else {
       const s = this.shot;
-      const beaten = !this.contactMade && s && s.type !== 'leave' && ab && Math.abs(ab.x - ((s.fx ?? this.striker.pos.x) + 0.42)) < 0.62 && ab.y < 1.6;
+      const beaten = !this.contactMade && s && s.type !== 'leave' && ab && Math.abs(ab.x * this.hand - ((s.fx ?? this.striker.pos.x * this.hand) + 0.42)) < 0.62 && ab.y < 1.6; // batter's frame
       const devEdge = this.forceTV === 'edge';
       if (beaten && (devEdge || chance(0.45))) {
         this.appeal();
@@ -2025,7 +2069,7 @@ export class Game {
   }
 
   runOut(end, fielder) {
-    const outActor = end.key === 'plus' ? this.run.toPlus : this.run.toMinus;
+    const outActor = this.runnerTo(end.key);
     this.wicket('runout', { outActor, fielder: fielder.info.name });
   }
 
@@ -2039,7 +2083,7 @@ export class Game {
 
   startRun(delay = 0.15) {
     const r = this.run;
-    r.active = true; r.p = 0; r.delay = delay; r.dive = null; r.finishing = false; r.outActor = null;
+    r.active = true; r.p = 0; r.delay = delay; r.dive = null; r.finishing = false; r.outActor = null; r.back = false;
     r.toPlus = this.atMinus;
     r.toMinus = this.atPlus;
     r.fromPlus = { x: this.atPlus.pos.x, z: this.atPlus.pos.z };
@@ -2069,7 +2113,7 @@ export class Game {
   runnerSafe(key) {
     const r = this.run;
     if (!r.active) return true;
-    return r.p >= (r.dive === key ? 0.92 : 0.97);
+    return this.runProg() >= (r.dive === key ? 0.92 : 0.97);
   }
 
   updateRunners(dt) {
@@ -2081,21 +2125,24 @@ export class Game {
       r.delay = 0; // ball is dead: don't wait to set off
     }
     const speed = r.finishing ? RUN_SPEED * 0.8 : RUN_SPEED;
-    r.p = Math.min(1, r.p + (speed * dt) / RUN_LEN);
+    // sent back: the same path in reverse (slower to turn round and get going again)
+    if (r.back) r.p = Math.max(0, r.p - (speed * 0.85 * dt) / RUN_LEN);
+    else r.p = Math.min(1, r.p + (speed * dt) / RUN_LEN);
+    this.ui.setBackState(this.canSendBack);
     const u = r.p;
     const lane = Math.sin(Math.PI * u);
     const A = r.toPlus, B = r.toMinus;
     A.pos.x = lerp(r.fromMinus.x, PLUS_SPOT.x, u) - lane * 1.2;
     A.pos.z = lerp(r.fromMinus.z, PLUS_SPOT.z, u);
-    A.facing = 0;
+    A.facing = r.back ? Math.PI : 0;
     B.pos.x = lerp(r.fromPlus.x, MINUS_SPOT.x, u) + lane * 1.9;
     B.pos.z = lerp(r.fromPlus.z, MINUS_SPOT.z, u);
-    B.facing = Math.PI;
+    B.facing = r.back ? 0 : Math.PI;
     // automatic dive when the throw is about to arrive and the crease is close
     const threat = r.finishing ? null : this.runoutThreat();
-    if (threat && !r.dive && (1 - r.p) * RUN_LEN < 2.6) {
+    if (threat && !r.dive && (1 - this.runProg()) * RUN_LEN < 2.6) {
       r.dive = threat;
-      const diver = threat === 'plus' ? A : B;
+      const diver = this.runnerTo(threat);
       diver.diving = true;
       diver.h.play('batDive', {}, { force: true, blend: 0.08 });
       this.diveDown = true;
@@ -2105,8 +2152,18 @@ export class Game {
       a.h.runSpeed = speed;
       a.h.play('run', { carry: true });
     }
+    if (r.back && r.p <= 0) {
+      // made it back: no run, both at their own crease again
+      r.active = false; r.back = false; r.queued = 0;
+      for (const a of [A, B]) { a.diving = false; a.idleAnim = 'idle'; a.h.play('idle', {}, { blend: 0.25 }); }
+      A.facing = Math.PI; B.facing = 0;
+      this.ui.setBackState(false);
+      if (r.finishing) r.finishing = false;
+      return;
+    }
     if (r.p >= 1) {
       r.active = false;
+      this.ui.setBackState(false);
       // a batter who dived slides on over the crease, stays down a moment, then gets up: whatever
       // comes next for him (walking back, the next run, looking dejected) waits until he's on his feet
       const divers = new Set();
@@ -2338,7 +2395,17 @@ export class Game {
       this.state = 'over';
       this.input.enabled = { bat: false, bowl: false };
       this.ui.setControls(null);
-      this.ui.toast(ev.matchOver ? 'MATCH OVER' : 'INNINGS OVER', 'info', 2000);
+      this.ui.coach(null); // no tutorial tip hanging over the result
+      if (ev.matchOver) {
+        // say straight away who won (the result screen follows): gold for a win, red for a loss
+        const res = m.result(), won = res.winner === m.userTeam, tie = res.winner === -1;
+        // (a lost chase can still be revived, so a challenge loss only says what happened)
+        const sub = m.challenge && won ? `Challenge complete · ${res.text}` : res.text;
+        const lost = m.challenge ? (m.challenge.type === 'chase' ? 'TARGET MISSED' : 'THEY CHASED IT') : 'YOU LOSE';
+        this.ui.toast(tie ? 'MATCH TIED' : won ? 'YOU WIN!' : lost, won ? 'six' : tie ? 'info' : 'out', 2100, sub);
+        this.screen.flash(won ? 'six' : 'out', tie ? 'TIED' : won ? 'YOU WIN!' : lost, res.text, 3);
+        this.stadium.flashBoards(won ? 'six' : 'out', 2.5);
+      } else this.ui.toast('INNINGS OVER', 'info', 2000);
       this.later(2.1, () => (ev.matchOver ? this.onMatchOver() : this.onInningsOver()));
       return;
     }
@@ -2524,7 +2591,8 @@ export class Game {
     switch (this.state) {
       case 'prep':
         this.timer += dt;
-        if (this.timer >= (this.prepTime || 1.3)) this.startRunup();
+        // a tutorial tip holds the bowler at his mark until you're ready (READY, a button or any key)
+        if (this.timer >= (this.prepTime || 1.3) && !(this.tipHold && this.timer < 30)) { this.releaseTipHold(); this.startRunup(); }
         break;
       case 'aim': {
         const k = this.input.getAimKeys();
@@ -2537,7 +2605,7 @@ export class Game {
         break;
       case 'delivery':
         // gentle slow-motion on the delivery so human timing is fair on a screen
-        this.updateDelivery(this.match.userBatting && !this.autoplay ? dt * this.diff.slow : dt);
+        this.updateDelivery(this.match.userBatting && !this.autoplay ? dt * this.diff.slow * (this.tutSlow || 1) : dt); // (a little slower still on the first coached balls)
         break;
       case 'play':
         this.updatePlay(dt);

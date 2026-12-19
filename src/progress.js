@@ -4,10 +4,10 @@ import { Platform } from './platform.js';
 // type: 'chase' = you bat and chase `target`; 'defend' = you bowl, opponent chases `target`.
 const L = (type, target, balls, wickets, diff, title, tut) => ({ type, target, balls, wickets, diff, title, tut });
 export const LEVELS = [
-  L('chase', 6, 12, 2, 'easy', 'First Steps', 'bat1'),
+  L('chase', 5, 12, 3, 'easy', 'First Steps', 'bat1'), // the very first match: a gentle target and a spare wicket
   L('chase', 12, 12, 2, 'easy', 'Find the Gaps', 'bat2'),
   L('defend', 15, 12, 2, 'easy', 'Ball in Hand', 'bowl1'),
-  L('chase', 15, 12, 2, 'easy', 'Warm Up'),
+  L('chase', 15, 12, 2, 'easy', 'Warm Up', 'bat3'),
   L('defend', 16, 12, 2, 'easy', 'Line and Length'),
   L('chase', 20, 12, 2, 'medium', 'Power Play'),
   L('chase', 24, 18, 3, 'medium', 'Building an Innings'),

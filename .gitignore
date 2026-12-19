@@ -1,3 +1,4 @@
 node_modules/
 dist/
 store/*.zip
+store/*.mp4

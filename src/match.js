@@ -209,7 +209,7 @@ export class Match {
     const [a, b] = this.innings;
     const tA = this.teams[a.batting], tB = this.teams[b.batting];
     if (b.runs >= a.runs + 1) {
-      const w = 10 - b.wkts;
+      const w = (this.maxWkts ?? 10) - b.wkts; // a challenge has fewer wickets than a full side
       return { winner: b.batting, text: `${tB.name} won by ${w} wicket${w === 1 ? '' : 's'}` + (this.ballsLeft() > 0 ? ` (${this.ballsLeft()} balls left)` : '') };
     }
     if (b.runs === a.runs) return { winner: -1, text: 'Match tied!' };

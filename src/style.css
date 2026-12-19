@@ -104,9 +104,10 @@ body.camui #over-balls:not(.x) { margin-right: 50px; }
 /* batting phases: RUN only once the ball is off the bat; the aim and shot controls go once the shot is played */
 #bat-controls:not([data-phase="run"]) .act.run { display: none; }
 #bat-controls[data-phase="shot"] #joy, #bat-controls[data-phase="shot"] #shuffle, #bat-controls[data-phase="shot"] .act:not(.run),
-#bat-controls[data-phase="run"] #joy, #bat-controls[data-phase="run"] #shuffle, #bat-controls[data-phase="run"] .act:not(.run) { display: none; }
-#bat-controls[data-phase="run"] .btn-grid { grid-template-columns: auto; grid-template-rows: auto; }
+#bat-controls[data-phase="run"] #joy, #bat-controls[data-phase="run"] #shuffle, #bat-controls[data-phase="run"] .act:not(.run):not(.back) { display: none; }
 #bat-controls[data-phase="run"] .act.run { width: 110px; height: 110px; font-size: 19px; }
+/* while running BACK sits above RUN (not beside it) so the pair stays narrow and clear of the batters window */
+#bat-controls[data-phase="run"] .btn-grid { flex-direction: column; align-items: center; }
 /* footwork: hold-to-move buttons just above the shot joystick */
 #shuffle {
   position: absolute; left: calc(18px + var(--safe-l)); bottom: calc(18px + 150px + 10px + var(--safe-b)); width: 150px;
@@ -134,8 +135,13 @@ body.camui #over-balls:not(.x) { margin-right: 50px; }
 .jl-right { right: 8px; top: 50%; transform: translateY(-50%); }
 .btn-grid {
   position: absolute; right: calc(16px + var(--safe-r)); bottom: calc(16px + var(--safe-b));
-  display: grid; grid-template-columns: 86px 86px 86px; grid-template-rows: 86px; gap: 10px;
+  display: flex; align-items: flex-end; gap: 10px;
 }
+.btn-grid .act { width: 86px; height: 86px; flex: none; }
+/* controls not taught yet (early challenge levels) */
+/* the first level (HIT only): RUN shows only when a run is safe (when it would glow), so a beginner can't run himself out */
+#bat-controls.no-loft[data-phase="run"] .act.run:not(.hint):not(.go) { display: none; }
+#bat-controls.no-aim #joy, #bat-controls.no-move #shuffle, #bat-controls.no-loft .act.loft, #bat-controls.no-block .act.defend { display: none; }
 .act {
   border-radius: 50%; font-weight: 900; font-size: 15px; letter-spacing: 1px; display: flex; flex-direction: column;
   align-items: center; justify-content: center; color: #fff; box-shadow: 0 6px 0 rgba(0,0,0,.35), 0 8px 18px rgba(0,0,0,.35);
@@ -147,6 +153,9 @@ body.camui #over-balls:not(.x) { margin-right: 50px; }
 .act.ground { background: linear-gradient(#36d17a, #149a4f); }
 .act.defend { background: linear-gradient(#5d8dff, #2f5bd1); }
 .act.run { background: linear-gradient(#8b95ad, #5b647a); }
+.act.back { background: linear-gradient(#ff7a6b, #c9372a); }
+#bat-controls:not([data-phase="run"]) .act.back { display: none; }
+#bat-controls[data-phase="run"] .act.back { width: 86px; height: 86px; }
 .act.run.hint { background: linear-gradient(#ffe14d, #f0a500); color: #241a00; animation: pulse .6s infinite alternate; }
 .act.run.go { background: linear-gradient(#ffe14d, #f0a500); color: #241a00; }
 @keyframes pulse { to { transform: scale(1.08); } }
@@ -439,8 +448,10 @@ h3 { margin: 6px 0; }
   #shuffle .sh { width: 44px; height: 36px; }
   .sh-lbl small { display: none; }
   #joy-knob { width: 48px; height: 48px; margin: -24px 0 0 -24px; }
-  .btn-grid { grid-template-columns: 70px 70px 70px; grid-template-rows: 70px; gap: 8px; }
+  .btn-grid { gap: 8px; }
+  .btn-grid .act { width: 70px; height: 70px; }
   #bat-controls[data-phase="run"] .act.run { width: 88px; height: 88px; font-size: 16px; }
+  #bat-controls[data-phase="run"] .act.back { width: 70px; height: 70px; }
   .act { font-size: 13px; }
   .act small { display: none; }
   #bowl-controls { --pad-x: calc(12px + var(--safe-l)); }
@@ -572,6 +583,26 @@ h3.sec small { color: var(--muted); font-weight: 600; font-size: 12px; margin-le
 }
 @keyframes coachIn { from { transform: translateX(-50%) scale(.7); opacity: 0; } }
 .act.coach-target, #joy-ring.coach-target, #bowl-btn.coach-target { animation: glow .8s infinite alternate; }
+#aim-pad.coach-target, #shuffle.coach-target, #variations.coach-target { animation: glow .8s infinite alternate; border-radius: 14px; }
+/* the tip's own chips: on-screen buttons in their colours, keyboard keys as keycaps */
+#coach-text { line-height: 1.5; }
+.kc { display: inline-block; padding: 1px 9px; border-radius: 999px; color: #fff; font-weight: 900; letter-spacing: .5px;
+  box-shadow: 0 2px 0 rgba(0,0,0,.35); border: 2px solid rgba(255,255,255,.7); line-height: 1.35; vertical-align: 1px; }
+.kc-hit { background: #1fa65a; } .kc-loft { background: #f06a1c; } .kc-block { background: #2f5bd1; }
+.kc-run { background: #5b647a; } .kc-bowl { background: #d6293a; } .kc-joy { background: #1e2a4a; } .kc-move { background: #1e2a4a; }
+.kc-pad { background: #b89a5a; } .kc-mark { background: #ff6a13; }
+#coach kbd { display: inline-block; min-width: 1.6em; padding: 1px 7px; margin: 0 1px; border-radius: 7px; font: 900 .9em system-ui, sans-serif;
+  background: #fff; color: #1c1400; border: 1px solid #b8a36a; box-shadow: 0 3px 0 #8a7740; vertical-align: 1px; }
+#coach-ready { display: block; margin: 8px auto 0; padding: 7px 18px; border-radius: 999px; pointer-events: auto; cursor: pointer;
+  background: #1c1400; color: #ffd23f; font-weight: 900; letter-spacing: 1px; font-size: 14px; animation: readyPulse 1.2s infinite; }
+@keyframes readyPulse { 50% { transform: scale(1.06); } }
+/* "now!": the control to use bursts at the moment to use it */
+.now-pulse { animation: nowPulse 1s ease-out !important; }
+@keyframes nowPulse {
+  0% { box-shadow: 0 0 0 0 rgba(255,255,255,.95); transform: scale(1); }
+  25% { transform: scale(1.18); }
+  100% { box-shadow: 0 0 0 26px rgba(255,255,255,0); transform: scale(1); }
+}
 @keyframes glow { to { box-shadow: 0 0 0 6px #ffd23f, 0 0 28px 8px rgba(255,210,63,.8); } }
 
 #replay-badge {
@@ -841,3 +872,11 @@ body.pip #level-badge { display: none; }
 .th-btns button { height: 40px; padding: 0 14px; border-radius: 10px; font-weight: 900; background: rgba(255,255,255,.1); color: #fff; }
 .th-btns button:hover { background: rgba(255,255,255,.2); }
 #th-close { width: 40px; padding: 0; }
+
+/* result screens: win / lose in one glance */
+.res-banner { display: table; margin: 4px auto 2px; padding: 6px 18px; border-radius: 999px; font-weight: 900; letter-spacing: 2px;
+  font-size: 15px; color: #fff; box-shadow: 0 4px 14px rgba(0,0,0,.35); animation: bannerIn .45s cubic-bezier(.2,1.5,.4,1); }
+.res-banner.win { background: linear-gradient(#2ecc71, #138a46); }
+.res-banner.lose { background: linear-gradient(#ff5d6c, #b51f2e); }
+.res-banner.tie { background: linear-gradient(#8b95ad, #5b647a); }
+@keyframes bannerIn { from { transform: scale(.5); opacity: 0; } }

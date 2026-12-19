@@ -107,7 +107,7 @@ export class BigScreen {
     c.fillStyle = '#ffd23f';
     c.font = '900 26px system-ui, sans-serif';
     c.textAlign = 'left';
-    c.fillText('WILLOW STRIKE', 22, 40);
+    c.fillText('CRICKET CHASE', 22, 40);
     c.textAlign = 'right';
     c.fillStyle = '#9fb0d8';
     c.font = '700 20px system-ui, sans-serif';

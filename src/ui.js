@@ -162,7 +162,10 @@ export class UI {
 
   showChallengeResult({ level, won, stars, prevBest, text, coins, hasNext, rules }, { onNext, onRetry, onMenu }) {
     $('cr-level').textContent = `Level ${level.id} · ${level.title}`;
-    $('cr-title').textContent = won ? (stars === 3 ? 'Perfect!' : 'Level complete!') : 'Level failed';
+    $('cr-title').textContent = won ? (stars === 3 ? 'Perfect!' : 'Well played!') : 'Try again!';
+    const cb = $('cr-banner');
+    cb.textContent = won ? '✔ CHALLENGE COMPLETE' : '✘ CHALLENGE FAILED';
+    cb.className = 'res-banner ' + (won ? 'win' : 'lose');
     const sEl = $('cr-stars');
     sEl.innerHTML = '<span>★</span><span>★</span><span>★</span>';
     [...sEl.children].forEach((c, i) => setTimeout(() => { c.classList.add('show'); if (i < stars) c.classList.add('on'); }, 250 + i * 280));
@@ -177,13 +180,25 @@ export class UI {
   }
 
   // ------------------------------------------------ tutorial coach
-  coach(text, target) {
+  coach(text, target, { ready = false } = {}) {
     document.querySelectorAll('.coach-target').forEach((e) => e.classList.remove('coach-target'));
     if (!text) { $('coach').classList.add('hidden'); return; }
     $('coach-text').innerHTML = text;
+    this.coachReady(ready);
     const c = $('coach');
     c.classList.add('hidden'); void c.offsetWidth; c.classList.remove('hidden');
     if (target) document.querySelectorAll(target).forEach((e) => e.classList.add('coach-target'));
+  }
+
+  /** the tip's READY button (shown while the bowler waits for you) */
+  coachReady(on) { $('coach-ready').classList.toggle('hidden', !on); }
+
+  /** "now!": a control bursts for a moment, at the moment to use it */
+  coachPulse(sel) {
+    document.querySelectorAll(sel).forEach((e) => {
+      e.classList.remove('now-pulse'); void e.offsetWidth; e.classList.add('now-pulse');
+      setTimeout(() => e.classList.remove('now-pulse'), 1100);
+    });
   }
 
   showReplay(on) {
@@ -490,6 +505,19 @@ export class UI {
    */
   setBatPhase(phase) { $('bat-controls').dataset.phase = phase; }
 
+  /** hide batting controls that haven't been taught yet ({ aim, loft, move, block }: true = locked) */
+  setBatLocks(l = {}) {
+    const c = $('bat-controls');
+    for (const k of ['aim', 'loft', 'move', 'block']) c.classList.toggle('no-' + k, !!l[k]);
+  }
+
+  /** the BACK button: shown while a called run can still be called off */
+  setBackState(on) {
+    if (on === this.backOn) return;
+    this.backOn = on;
+    $('back-btn').classList.toggle('hidden', !on);
+  }
+
   setRunState(state) {
     const b = $('run-btn');
     b.classList.toggle('hint', state === 'hint');
@@ -635,6 +663,9 @@ export class UI {
     const r = match.result();
     const userWon = r.winner === match.userTeam;
     $('result-title').textContent = r.winner === -1 ? "It's a tie!" : userWon ? '🏆 Victory!' : 'Defeat';
+    const rb = $('result-banner');
+    rb.textContent = r.winner === -1 ? 'MATCH TIED' : userWon ? '✔ YOU WON' : '✘ YOU LOST';
+    rb.className = 'res-banner ' + (r.winner === -1 ? 'tie' : userWon ? 'win' : 'lose');
     $('result-text').textContent = r.text;
     const tabs = this.inningsTabs(match, this.extraTabs ? this.extraTabs(match) : []);
     // open on the user's own batting card

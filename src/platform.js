@@ -1,6 +1,6 @@
 // CrazyGames SDK v3 wrapper. Every call is guarded so the game also runs on any other host
 // (or offline) without the SDK.
-const SAVE_KEY = 'willowstrike3d_save';
+const SAVE_KEY = 'cricketchase3d_save';
 
 class PlatformImpl {
   constructor() {
@@ -18,9 +18,13 @@ class PlatformImpl {
   async init() {
     const sdk = window.CrazyGames && window.CrazyGames.SDK;
     if (!sdk) return;
-    // On unrelated domains init() waits ~7s before reporting "disabled": skip it there.
-    const likely = /crazygames|localhost|127\.0\.0\.1/.test(location.hostname) || /useLocalSdk=true/.test(location.search);
-    if (!likely) return;
+    // On unrelated domains init() waits ~7s before reporting "disabled": skip it there. CrazyGames
+    // (live and its QA tool) runs the game inside an iframe, whatever domain the files are served
+    // from, so an embedded game always tries the SDK.
+    let framed = true;
+    try { framed = window.self !== window.top; } catch (e) { framed = true; }
+    const likely = framed || /crazygames|localhost|127\.0\.0\.1/.test(location.hostname) || /useLocalSdk=true/.test(location.search);
+    if (!likely) { console.info('[platform] not on CrazyGames: SDK skipped'); return; }
     try {
       // never let a stuck SDK block the game from starting
       await Promise.race([sdk.init(), new Promise((_, rej) => setTimeout(() => rej(new Error('SDK init timeout')), 12000))]);
@@ -29,6 +33,7 @@ class PlatformImpl {
       return;
     }
     this.env = sdk.environment;
+    console.info('[platform] SDK environment:', this.env);
     if (this.env !== 'local' && this.env !== 'crazygames') return;
     this.sdk = sdk;
     this.enabled = true;
@@ -37,6 +42,7 @@ class PlatformImpl {
       sdk.game.addSettingsChangeListener((s) => { this.muted = !!s.muteAudio; this.emit(); });
     } catch (e) { /* ignore */ }
     try { this.adblock = !!(await sdk.ad.hasAdblock()); } catch (e) { /* ignore */ }
+    console.info('[platform] ads ready; adblock:', this.adblock);
   }
 
   onChange(fn) { this.listeners.add(fn); }
@@ -96,6 +102,7 @@ class PlatformImpl {
           adFinished: () => finish(true),
           adError: (err) => {
             const code = err && err.code;
+            console.info('[platform]', type, 'ad not shown:', code || err);
             if (code === 'adsDisabled') this.adsDisabled = true;
             if (code === 'adblock') this.adblock = true;
             finish(false, code || 'other');

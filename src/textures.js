@@ -140,7 +140,7 @@ export function makePitchTexture() {
 }
 
 const AD_TEXTS = [
-  ['WILLOW STRIKE', '#0f2a6b', '#ffd23f'],
+  ['CRICKET CHASE', '#0f2a6b', '#ffd23f'],
   ['HOWZAT!', '#b3121f', '#ffffff'],
   ['PLAY FAIR', '#0b7a4b', '#ffffff'],
   ['SIXER ZONE', '#ff7a00', '#10131c'],

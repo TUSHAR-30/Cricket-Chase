@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#0b1530" />
-  <title>Willow Strike 3D</title>
+  <title>Cricket Chase 3D</title>
   <script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
   <link rel="stylesheet" href="./src/style.css" />
 </head>
@@ -36,7 +36,7 @@
     <div id="toast"></div>
     <div id="subtoast"></div>
     <div id="timing"></div>
-    <div id="coach" class="hidden"><div id="coach-text"></div></div>
+    <div id="coach" class="hidden"><div id="coach-text"></div><button id="coach-ready" class="hidden">▶ READY</button></div>
     <div id="replay-badge" class="hidden"><span class="rec">●</span> REPLAY <button id="skip-replay">SKIP ▶▶</button></div>
 
     <!-- ============ Batting controls ============ -->
@@ -60,6 +60,7 @@
         <button class="act loft" data-act="loft">LOFT<small>K</small></button>
         <button class="act ground" data-act="ground">HIT<small>J · Space</small></button>
         <button class="act defend" data-act="defend">BLOCK<small>L</small></button>
+        <button class="act back hidden" id="back-btn" data-act="back">BACK<small>B</small></button>
         <button class="act run" id="run-btn" data-act="run">RUN<small>R</small></button>
       </div>
     </div>
@@ -86,7 +87,7 @@
         <canvas id="aim-pad-c" width="240" height="330"></canvas>
         <div id="aim-pad-dot"></div>
       </div>
-      <div class="aim-hint" id="aim-hint">Click the pitch (or tap the pitch pad) to set line &amp; length · pick a delivery · BOWL</div>
+      <div class="aim-hint" id="aim-hint">Set where it bounces · pick a delivery · BOWL</div>
     </div>
 
     <!-- third umpire / DRS overlay -->
@@ -107,7 +108,7 @@
     <!-- ================= Screens ================= -->
     <div id="loading" class="screen">
       <div class="load-box">
-        <h1 class="logo">WILLOW<span>STRIKE</span><em>3D</em></h1>
+        <h1 class="logo">CRICKET<span>CHASE</span><em>3D</em></h1>
         <div class="load-bar"><div id="load-fill"></div></div>
       </div>
     </div>
@@ -116,7 +117,7 @@
       <div class="panel menu-panel">
         <div class="coins-chip"><span class="coin">●</span> <b class="coins-val">0</b></div>
         <button class="gear-btn" id="gear-btn" aria-label="Settings">⚙</button>
-        <h1 class="logo">WILLOW<span>STRIKE</span><em>3D</em></h1>
+        <h1 class="logo">CRICKET<span>CHASE</span><em>3D</em></h1>
         <p class="tag">Swing hard. Run hard. Win the chase.</p>
         <button id="play-btn" class="big play">▶ PLAY<small id="play-sub">Level 1 · First Steps</small></button>
         <div class="menu-row">
@@ -239,6 +240,7 @@
 
     <div id="result" class="screen hidden">
       <div class="panel wide">
+        <div id="result-banner" class="res-banner"></div>
         <h2 id="result-title">Result</h2>
         <p id="result-text" class="lead"></p>
         <p id="result-coins" class="coins-earned"></p>
@@ -267,6 +269,7 @@
     <div id="cresult" class="screen hidden">
       <div class="panel">
         <p class="lvl-label" id="cr-level"></p>
+        <div id="cr-banner" class="res-banner"></div>
         <h2 id="cr-title">Level complete!</h2>
         <div id="cr-stars" class="stars-big"></div>
         <ul id="cr-rules" class="rules"></ul>

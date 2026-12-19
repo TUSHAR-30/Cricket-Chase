@@ -1,4 +1,4 @@
-# Willow Strike 3D
+# Cricket Chase 3D
 
 A 3D cricket game that runs in the browser on desktop and mobile. Built with three.js and Vite.
 All models, animations, textures and sounds are generated in code, so the game needs no asset files.
@@ -73,7 +73,7 @@ src/
 - Relative asset paths (`vite.config.js` `base: './'`); arrow keys and space don't scroll the host page.
 
 ## Submission checklist
-1. `npm run build`, then upload the contents of `dist/` (a ready zip is in `store/willow-strike-3d-upload.zip`).
+1. `npm run build`, then upload the contents of `dist/` (a ready zip is in `store/cricket-chase-3d-upload.zip`).
 2. Covers in `store/`: 1920x1080, 800x1200, 800x800 (rendered in-engine; replace with nicer art if you can).
 3. Preview video (15–20s, 1080p landscape and 2:3 portrait, no sound): record gameplay with OBS. Not included.
 4. Test on the CrazyGames Preview tool (ads, Data module) before submitting.
@@ -98,7 +98,9 @@ With the dev server running, open `/viewer.html` (for example `http://localhost:
 - `&mclick=x,y` / `&mhover=x,y`: with `&bowl&until=aim`, a mouse click / hover at screen fractions (click places the marker, hover shows the faint preview)
 - `&padtap=u,v`: with `&bowl&until=aim`, simulate a tap on the line-and-length pad (u across from the off side, v down from the stumps)
 - `&shuf=l|r`: hold a footwork button (shuffle left / right on screen) while you bat; `&batlog` entries now note left-handers (`L`)
-- `&ushot=ground|loft|defend` / `&urun`: when you're batting, press that shot on time / call a run once the ball's in play; `&eyecam`: the batter's-eye camera; `&pipon`: batters window on (it starts off on phones)
+- `&ushot=ground|loft|defend` / `&urun`: when you're batting, press that shot on time / call a run once the ball's in play; `&eyecam`: the batter's-eye camera- `&usherr=S`: with `&ushot`, a human-like timing error (S seconds); `&urun=hint` only runs when RUN glows. Dev runs (`&ushot`, `&auto`, `&botbowl`) never wait for a tip's READY
+- `&uback`: with `&ushot&urun`, send the batters back just after they set off
+- `&seed=N`: repeatable randomness; `&hq`: high quality at any window size; `&cover`: no HUD, title over the scene (store covers); `&trailer[&rec=PORT]`: record the store preview video frame by frame at 30 fps (a lofted shot from behind the batter, then a drive in the broadcast view; `&s1/&a1/&s2/&a2` choose the shots). Covers and videos in `store/` were made with `seed=5&time=night&hq&s2=ground&a2=1.25`
 - `&perf`: show draw calls, triangles and texture/geometry counts each frame (to tune for phones)
 - `&lod=lo|hi`: force every character into its low-detail (one skinned mesh) or full-detail model
 - `?cover&freeze&force=loft&until=play&after=S&cam=x,y,z,lx,ly,lz,fov`: stage cover renders

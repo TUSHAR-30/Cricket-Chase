@@ -16,7 +16,7 @@ export class Input {
   on(name, fn) { this.handlers[name] = fn; }
 
   bindKeys() {
-    const map = { j: 'ground', ' ': 'ground', k: 'loft', l: 'defend', r: 'run', shift: 'loft' };
+    const map = { j: 'ground', ' ': 'ground', k: 'loft', l: 'defend', r: 'run', b: 'back', shift: 'loft' };
     window.addEventListener('keydown', (e) => {
       const k = e.key.toLowerCase();
       if (e.repeat) { this.keys.add(k); return; }

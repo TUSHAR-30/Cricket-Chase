@@ -16,6 +16,11 @@ import { isTouch } from './utils.js';
 
 const DEV = import.meta.env.DEV;
 const params = new URLSearchParams(DEV ? location.search : '');
+// dev: &seed=N makes every random choice repeatable (trailer recording, covers)
+if (DEV && params.has('seed')) {
+  let a = (+params.get('seed') || 1) >>> 0;
+  Math.random = () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
 
 // keep arrow keys / space from scrolling the page that hosts the game iframe
 window.addEventListener('keydown', (e) => {
@@ -35,11 +40,12 @@ async function boot() {
 
   const device = Platform.deviceType;
   const autoLow = device ? device !== 'desktop' : (isTouch || Math.min(window.innerWidth, window.innerHeight) < 600);
+  if (DEV && params.has('hq')) Save.data.settings.quality = 'high'; // dev: same quality at any window size (repeatable recordings)
   const q = Save.data.settings.quality;
   const lowSpec = q === 'auto' ? autoLow : q === 'low';
-  // phones: the small picture-in-picture view draws the whole ground a second time, so it starts off
-  // there (once; the player can still turn it on in Settings)
-  if (!Save.data.settings.pipChecked) { Save.data.settings.pipChecked = true; if (autoLow) Save.data.settings.pip = false; Save.write(); }
+  // the batters window starts on everywhere (the player can turn it off in Settings). Saves from
+  // builds that switched it off on phones get it back on once.
+  if (!Save.data.settings.pipDefaultOn) { Save.data.settings.pipDefaultOn = true; Save.data.settings.pip = true; Save.write(); }
 
   const canvas = document.getElementById('c');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: !lowSpec, powerPreference: 'high-performance' });
@@ -106,7 +112,6 @@ async function boot() {
     }
   }
   if (DEV && params.has('eyecam')) Save.data.settings.batCam = 'eye'; // dev: batter's-eye camera
-  if (DEV && params.has('pipon')) Save.data.settings.pip = true; // dev: batters window on (it starts off on phones)
   for (const k of ['volume', 'replays', 'pip', 'scenes', 'quality', 'time', 'batCam']) applySetting(k, Save.data.settings[k]);
   const openSettings = () => ui.showSettings(applySetting);
 
@@ -139,7 +144,9 @@ async function boot() {
     if (cb) cb();
   });
   document.getElementById('gear-btn').onclick = openSettings;
-  const tutorial = new Tutorial(ui);
+  const tutorial = new Tutorial(ui, game);
+  input.on('anyKey', () => game.releaseTipHold()); // any key: ready, the bowler can come in
+  document.getElementById('coach').addEventListener('pointerdown', (e) => { if (e.target.closest('#coach-ready')) { e.preventDefault(); game.releaseTipHold(); } });
   game.onEvent = (name, data) => tutorial.onEvent(name, data);
 
   const applyMute = () => audio.setForceMuted(Platform.muted || Platform.adPlaying);
@@ -204,6 +211,7 @@ async function boot() {
     enterGame();
     ui.setLevelBadge(l);
     tutorial.start(l.tut);
+    game.setLocks(controlLocks(l));
     game.startMatch(match);
     Platform.setContext({ level: l.id });
     const goal = l.type === 'chase' ? `NEED ${l.target} OFF ${l.balls}` : `DEFEND ${l.target - 1}`;
@@ -303,9 +311,20 @@ async function boot() {
   }
 
   // ------------------------------------------------------------------ quick match
+  /**
+   * New players meet one control at a time: level 1 is HIT (and RUN), level 2 adds aiming and LOFT,
+   * level 4 footwork and BLOCK. Anyone who has already gone past a level has them all when replaying it.
+   */
+  function controlLocks(l) {
+    let reached = l.id;
+    for (const x of LEVELS) if (Save.stars(x.id) > 0) reached = Math.max(reached, x.id + 1);
+    return { aim: reached < 2, loft: reached < 2, move: reached < 4, block: reached < 4 };
+  }
+
   function startQuick(sel, userBats, autoplay = false) {
     mode = 'quick';
     level = null;
+    game.setLocks({}); // a quick match has every control
     const teams = [kitTeam(TEAMS[sel.team]), TEAMS[sel.opp]];
     match = new Match({ overs: sel.overs, teams, userTeam: 0, battingFirst: userBats ? 0 : 1, difficulty: sel.diff });
     applyBat();
@@ -474,8 +493,9 @@ async function boot() {
       document.body.classList.add('cover-mode');
       const t = document.createElement('div');
       t.id = 'cover-title';
-      t.innerHTML = '<h1 class="logo">WILLOW<span>STRIKE</span><em>3D</em></h1>';
+      t.innerHTML = '<h1 class="logo">CRICKET<span>CHASE</span><em>3D</em></h1>';
       document.body.appendChild(t);
+      game.pipEnabled = false; // the batters window is drawn in 3D: keep it out of the cover
     }
     if (params.has('debug')) {
       const box = document.createElement('pre');
@@ -512,6 +532,7 @@ async function boot() {
       if (params.has('stats')) game.stats = [];
       if (params.has('trace')) game.trace = [];
       if (params.has('drop')) game.forceDrop = true; // dev: every catch is dropped
+      if (params.has('ushot') || params.has('auto') || params.has('botbowl')) game.noTipHold = true; // dev runs don't wait for READY
       if (params.has('shuf')) input.shuf[params.get('shuf') === 'l' ? 'l' : 'r'] = true; // dev: hold a footwork button
       if (params.has('footlog')) game.footLog = [];
       if (params.has('batlog')) game.batLog = [];
@@ -534,8 +555,11 @@ async function boot() {
           tapAt = 0.3 + Math.random() * 1.5;
         } else if (botbowl && game.state === 'runup' && game.timer > tapAt && game.meter && !game.meter.locked) game.onAction('bowl');
         // &ushot=ground|loft|defend: press that shot button on time when you're batting (dev)
-        if (params.has('urun') && game.state === 'play' && !game.run.active && game.playT > 0.2) game.onAction('run'); // dev: and call a run
-        if (params.has('ushot') && game.state === 'delivery' && !game.shot && game.pred && game.tBall >= game.pred.tContact - 0.2) game.onAction(params.get('ushot'));
+        if (params.has('uback') && game.run.active && !game.run.back && game.run.p > 0.15) game.onAction('back'); // dev: then send him back
+        if (params.has('urun') && game.state === 'play' && !game.run.active && game.playT > 0.2 && (params.get('urun') !== 'hint' || game.runHintState)) game.onAction('run'); // dev: and call a run (=hint: only when RUN glows)
+        // (&usherr=S: a human's timing error, S seconds sd; drawn once per ball)
+        if (params.has('ushot') && game.state === 'delivery' && game.tBall < 0.05) game._usErr = (+params.get('usherr') || 0) * (Math.random() + Math.random() + Math.random() - 1.5) * 2;
+        if (params.has('ushot') && game.state === 'delivery' && !game.shot && game.pred && game.tBall >= game.pred.tContact - 0.2 + (game._usErr || 0)) game.onAction(params.get('ushot'));
         game.update(1 / 60); stadium.update(1 / 60); rig.update(1 / 60); game.fireworks.update(1 / 60);
         if (until && after < 0 && (until === 'whip' ? !!game.pendingRunout : until === 'drop' ? !!game.devDropped : until === 'wkt' ? !!(game.state === 'dead' && game.pendingOutcome && game.pendingOutcome.wicket) : until === 'bdry' ? !!(game.state === 'dead' && game.pendingOutcome && game.pendingOutcome.boundary) : game.state === until)) after = +(params.get('after') || 0) * 60;
         if (after >= 0 && after-- === 0) break;
@@ -680,12 +704,16 @@ async function boot() {
     document.body.appendChild(markBall);
   }
   const _bp = new THREE.Vector3();
+  const runGrid = document.querySelector('#bat-controls .btn-grid');
   function pipRect() {
     const w = window.innerWidth, h = window.innerHeight;
     // bottom-centre. It's up while the batters run, when only the RUN button is left on screen (the
     // joystick and shot buttons have gone), so it can be big: on a phone over half the width, up to 40%
     // of the height
     let pw = Math.min(560, Math.max(220, w - 260), w * (h <= 480 ? 0.6 : 0.45));
+    // keep clear of the RUN / BACK buttons in the bottom-right corner (centred, so both sides shrink)
+    const g = runGrid.offsetParent ? runGrid.getBoundingClientRect() : null;
+    if (g && g.width) pw = Math.min(pw, Math.max(160, 2 * (g.left - 10) - w));
     let ph = pw / 2.6;
     if (ph > h * 0.4) { ph = h * 0.4; pw = ph * 2.6; }
     pw = Math.round(pw); ph = Math.round(ph);
@@ -794,7 +822,58 @@ async function boot() {
     }
     requestAnimationFrame(frame);
   }
-  requestAnimationFrame(frame);
+
+  /**
+   * dev: &trailer — the store preview video. Steps the game at exactly 30 fps (no real clock), two
+   * balls: a lofted shot seen from behind the batter, then (cut) a drive in the broadcast view. Each
+   * captured frame is posted to a local receiver (&rec=PORT); without &rec it's a dry run that just
+   * reports what happened (to pick a &seed where the shots come off). The game's HTML buttons and
+   * text aren't in the frames: only the 3D view is captured.
+   */
+  async function runTrailer() {
+    const dt = 1 / 30, port = params.get('rec');
+    const shots = [{ type: params.get('s1') || 'loft', angle: +(params.get('a1') ?? -0.35) }, { type: params.get('s2') || 'ground', angle: +(params.get('a2') ?? 0.75) }];
+    game.pipEnabled = false;
+    game.forceBatCam = true; game.updateBatCam(); rig.setBowlView(true);
+    const log = [];
+    let n = 0, ball = 0, cap = false, capT = 0, deadT = 0, seenRunup = false;
+    const step = () => {
+      game.update(dt); theatre.update(dt); stadium.update(dt); rig.update(dt); game.fireworks.update(dt);
+      Humanoid.updateDetail(camera, window.innerHeight, 90);
+      renderer.render(scene, camera);
+    };
+    for (let guard = 0; guard < 30 * 120 && ball < 2; guard++) {
+      if (game.state === 'runup' && !seenRunup) {
+        seenRunup = true;
+        game.forceShot = shots[ball].type; game.forceAngle = shots[ball].angle;
+      }
+      step();
+      if (!cap && seenRunup && game.state === 'runup' && game.timer >= (ball === 0 ? 0.7 : 1.0)) { cap = true; capT = 0; deadT = 0; }
+      if (cap) {
+        capT += dt;
+        if (port) {
+          const url = renderer.domElement.toDataURL('image/jpeg', 0.93);
+          await fetch(`http://localhost:${port}/f?i=${n}`, { method: 'POST', body: url });
+        }
+        n++;
+        if (game.state !== 'runup' && game.state !== 'delivery' && game.state !== 'play') deadT += dt;
+        if (deadT >= (ball === 0 ? 2.0 : 2.4) || capT > (ball === 0 ? 10.5 : 10)) {
+          const o = game.pendingOutcome || {};
+          log.push({ ball, frames: n, secs: +capT.toFixed(1), runs: o.runs, boundary: o.boundary || 0, wicket: o.wicket ? o.wicket.kind : null });
+          cap = false; seenRunup = false; ball++;
+          game.forceBatCam = false; // the second ball in the broadcast view
+        }
+      }
+      if (!port && guard % 30 === 0) await new Promise((r) => setTimeout(r, 0));
+    }
+    const pre = document.createElement('pre'); pre.id = 'trailer-log';
+    pre.textContent = 'TRAILER' + JSON.stringify({ frames: n, log }) + 'ENDTRAILER';
+    document.body.appendChild(pre);
+    if (port) await fetch(`http://localhost:${port}/done`, { method: 'POST', body: JSON.stringify({ frames: n, log }) });
+  }
+
+  if (DEV && params.has('trailer')) runTrailer();
+  else requestAnimationFrame(frame);
 }
 
 boot();
